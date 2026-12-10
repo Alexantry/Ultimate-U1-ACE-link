@@ -66,7 +66,10 @@ or if another configuration file already defines the same macros.
 ## Parameters
 
 All parameters are in the `topcover` object of the settings file. Each is optional.
-A parameter you omit is set to its default, also on a later installation: keep your values in the file.
+
+- With a `topcover` object in the file, a parameter that you omit is set to its default. Write all the values that you want to keep.
+- Without a `topcover` object (the wizard, or `--components topcover` alone), an update keeps the values in use.
+- After removal, a new installation starts from the defaults.
 
 | Parameter | Default | Range | Meaning |
 | --- | --- | --- | --- |
@@ -166,6 +169,8 @@ ssh $PrinterTarget "cd '$RemoteDir' && python3 installer.py status"
 
 Expect `installed: true`, then your values in `topcover_settings`.
 `Automatic rollback VERIFIED` means that the change failed and the previous file is back.
+
+To undo the last change, run `python3 installer.py rollback` from the same folder. It restores the state before the last installation. If it stops with `Ready verification failed`, wait until the printer screen is ready, then run it again.
 
 ### Try a value without installing
 

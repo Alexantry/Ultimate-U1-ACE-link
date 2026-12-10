@@ -66,6 +66,8 @@ CONFIG_KEYS = tuple(k for k in DEFAULTS if k not in CONSTANTS and
 # integration; 'topcover' is chamber-temperature control of the U1 top cover
 # exhaust fan and needs no ACE.
 COMPONENTS = ('ace', 'topcover')
+# Seconds that Moonraker may stay in "startup" beside a ready Klipper before another start.
+STALL_SECONDS = 20
 TOPCOVER_ID = 'topcover_fan_auto.cfg'
 TOPCOVER_CONFIG = CONFIG_ROOT + '/extended/klipper/' + TOPCOVER_ID
 TOPCOVER_DEFAULTS = {'cool_temp_on': 40.0, 'cool_temp_off': 38.0, 'cool_temp_full': 46.0,
@@ -289,6 +291,21 @@ class Host:
     def get(self, path):
         with self.opener.open('http://127.0.0.1' + path, timeout=5) as response:
             return json.load(response)['result']
+
+    def backend_stalled(self):
+        """True when Moonraker missed Klipper's ready event after a restart.
+
+        Seen on a U1: Klipper reports ready, Moonraker stays in 'startup' and
+        does not recover until Klipper starts again.
+        """
+        if self.state_reader:
+            return False
+        try:
+            backend = self.get('/server/info')
+            return bool(backend['klippy_connected'] and backend['klippy_state'] == 'startup'
+                        and self.get('/printer/info')['state'] == 'ready')
+        except Exception:
+            return False
 
     def state(self):
         if self.state_reader:
@@ -756,6 +773,7 @@ class Installer:
         deadline, stable, error = time.monotonic() + timeout, 0, ''
         fresh_install = version is not None and 'ace' not in before
         last_material = None
+        stalled_since, restarts = None, 0
         while time.monotonic() < deadline:
             try:
                 s = self.host.state(); self.host.idle(s, require_ace=version is not None)
@@ -791,6 +809,17 @@ class Installer:
                     return s
             except Exception as exc:
                 error = str(exc); stable = 0; last_material = None
+                if not self.host.backend_stalled():
+                    stalled_since = None
+                elif stalled_since is None:
+                    stalled_since = time.monotonic()
+                elif time.monotonic() - stalled_since >= STALL_SECONDS and restarts < 2:
+                    # The files are already in place; only another Klipper start
+                    # makes Moonraker see the ready state.
+                    print('Print service did not report ready; starting Klipper again', file=sys.stderr)
+                    self.host.service('stop'); self.host.service('start')
+                    restarts += 1; stalled_since = None
+                    deadline = max(deadline, time.monotonic() + 90)
             time.sleep(1)
         raise RuntimeError('Ready verification failed: ' + error)
 
@@ -1192,9 +1221,10 @@ class Installer:
         for entry in metadata['files']:
             name = entry['path']; data = self.host.read(name)
             actual = digest(data) if data is not None else None
-            permitted = {metadata['installed_hashes'][name]}
-            if offline_recovery:
-                permitted.add(entry['before_sha256'])
+            # A file that already has its content from before the installation is
+            # also accepted, so that a rollback interrupted after the file
+            # restore can run again.
+            permitted = {metadata['installed_hashes'][name], entry['before_sha256']}
             require(actual in permitted, 'Installed files changed; manual rollback review required')
         self.restore(metadata, backup)
         return {'rolled_back': True, 'backup': ident}

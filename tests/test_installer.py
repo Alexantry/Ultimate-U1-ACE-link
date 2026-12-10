@@ -1050,3 +1050,55 @@ class ComponentTests(unittest.TestCase):
         self.f.settings = {}
         self.f.install(['topcover'])
         self.assertEqual(self.receipt()['components'], ['ace', 'topcover'])
+
+    def test_stalled_print_service_gets_another_klipper_start(self):
+        # Seen on a U1: Klipper is ready but Moonraker stays in 'startup'.
+        self.f.settings = {}
+        host = self.f.host; real = host.state_reader
+        def reader():
+            if host.actions.count('start') == 1:
+                raise RuntimeError('Klipper is not ready')
+            return real()
+        host.state_reader = reader
+        host.backend_stalled = lambda: host.actions.count('start') == 1
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), patch.object(I.time, 'monotonic', side_effect=itertools.count()):
+            result = self.f.install(['topcover'])
+        self.assertTrue(result['installed'])
+        self.assertEqual(host.actions, ['stop', 'start', 'stop', 'start'])
+        self.assertIn('starting Klipper again', stderr.getvalue())
+        self.assertEqual(self.receipt()['components'], ['topcover'])
+
+    def test_not_ready_without_a_stalled_service_gets_no_extra_start(self):
+        self.f.settings = {}
+        host = self.f.host; real = host.state_reader
+        def reader():
+            if host.actions.count('start') == 1:
+                raise RuntimeError('Klipper is not ready')
+            return real()
+        host.state_reader = reader
+        before = self.f.bytes()
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), patch.object(I.time, 'monotonic', side_effect=itertools.count()):
+            with self.assertRaisesRegex(RuntimeError, 'Ready verification failed'):
+                self.f.install(['topcover'])
+        self.assertNotIn('starting Klipper again', stderr.getvalue())
+        self.assertEqual(host.actions.count('start'), 2)  # install, then automatic rollback
+        self.assertEqual(self.f.bytes(), before)
+
+    def test_rollback_can_run_again_after_its_verification_failed(self):
+        self.f.settings = {}
+        before = self.f.bytes()
+        self.f.install(['topcover'])
+        host = self.f.host; real = host.state_reader
+        host.state_reader = lambda: (_ for _ in ()).throw(RuntimeError('Klipper is not ready')) \
+            if host.actions.count('start') == 2 else real()
+        with patch.object(I.time, 'monotonic', side_effect=itertools.count()):
+            with self.assertRaisesRegex(RuntimeError, 'Ready verification failed'): self.f.rollback()
+        # The file is restored, the installation record is not.
+        self.assertIsNone(host.read(I.TOPCOVER_CONFIG))
+        self.assertEqual(self.receipt()['components'], ['topcover'])
+        host.state_reader = real
+        self.f.rollback()
+        self.assertEqual(self.f.bytes(), before)
+        self.assertIsNone(host.read(I.RECEIPT))

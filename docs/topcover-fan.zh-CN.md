@@ -63,7 +63,10 @@ ssh.exe $PrinterTarget "cd '$RemoteDir' && python3 installer.py install --compon
 ## 参数说明
 
 所有参数都写在设置文件的 `topcover` 对象里，都可以不写。
-没写的参数会被设成默认值，以后重新安装时也一样，所以改过的值要一直留在文件里。
+
+- 文件里有 `topcover` 对象时，没写的参数会被设成默认值，所以想保留的值都要写上。
+- 文件里没有 `topcover` 对象时（向导，或只写 `--components topcover`），更新会保留当前生效的值。
+- 卸载后重新安装，从默认值开始。
 
 | 参数 | 默认值 | 范围 | 含义 |
 | --- | --- | --- | --- |
@@ -163,6 +166,8 @@ ssh $PrinterTarget "cd '$RemoteDir' && python3 installer.py status"
 
 应当看到 `installed: true`，随后 `topcover_settings` 里是你的值。
 出现 `Automatic rollback VERIFIED` 表示修改失败，原来的文件已经恢复。
+
+想撤销刚才的修改，在同一个文件夹执行 `python3 installer.py rollback`，它会恢复到上一次安装之前的状态。如果它停在 `Ready verification failed`，等打印机屏幕恢复就绪后再执行一次。
 
 ### 不安装，临时试一个值
 

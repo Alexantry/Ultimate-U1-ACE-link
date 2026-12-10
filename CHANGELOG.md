@@ -14,6 +14,11 @@ The earlier package, v0.1.7, stays available: see `docs/install-options.md`.
 - The installation record keeps the list of installed components. A record from an earlier version counts as the ACE integration.
 - [Top cover fan control](docs/topcover-fan.md) lists every parameter and the manual procedure to set them.
 
+Installer corrections found in a test on one U1 (the v0.1.8 package was replaced on 2026-12-10):
+
+- After a Klipper restart, Moonraker can stay in `startup` although Klipper is ready. Installation, removal, and rollback then stopped with `Klipper is not ready`. The installer now starts Klipper again, at most twice, when this state lasts 20 seconds. This recovery has offline checks only; the fault did not occur again on the printer.
+- `rollback` can run again after its ready check failed. Before, the second run stopped with `Installed files changed`.
+
 Tolerate a short ACE disconnection during a print.
 
 Cause of the fault: the ACE stopped answering for about 3 seconds and then reset
