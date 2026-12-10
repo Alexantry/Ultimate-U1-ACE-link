@@ -37,6 +37,8 @@ v0.1.7 新增的断料续打、卸载和恢复出厂只通过了离线测试，�
 > **不要把旧 SnapAce 的 `filament_feed.py` 或 `extruder.py` 复制到 U1 2.0 固件上。**
 > 本项目已经替代 SnapAce 的软件安装步骤，上游只需要参考硬件接线部分。
 
+向导的菜单 1 会让你选择安装内容：只装 ACE 适配、ACE 适配加可选的[顶盖排风扇仓温控制](docs/topcover-fan.zh-CN.md)，或者只装顶盖风扇控制（不需要 ACE）。顶盖组件还没有进入 v0.1.7 安装包，目前在 `main` 分支的源码里。
+
 第一次安装看[图文快速开始](docs/quick-start.zh-CN.md)。
 不想运行向导，可以按[手动安装](docs/installation.zh-CN.md)逐条执行命令。
 
@@ -75,6 +77,7 @@ v0.1.7 新增的断料续打、卸载和恢复出厂只通过了离线测试，�
 | 固件 | [U1 固件准备](docs/u1-preparation.zh-CN.md) · [ACE 固件向导](docs/ace-wizard.zh-CN.md) |
 | 日常使用和调参 | [日常使用](docs/daily-use.zh-CN.md) · [参数与校准](docs/configuration.zh-CN.md) |
 | 出问题了 | [故障排查](docs/troubleshooting.zh-CN.md) · [更新与回退](docs/update-and-rollback.zh-CN.md) |
+| 装了官方顶盖 | [顶盖排风扇仓温控制](docs/topcover-fan.zh-CN.md)（可选组件） |
 | 不想用了 | [卸载与恢复出厂](docs/restore.zh-CN.md) |
 | 了解测试范围 | [验证范围](docs/validation.md) · [更新记录](CHANGELOG.md) |
 

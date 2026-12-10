@@ -26,7 +26,8 @@ def source_files():
             continue
         allowed = (rel in TOP or rel in TEMPLATES or rel in TOOL_JSON or
                    (rel.startswith('payload/') and path.name in
-                    ('ace.py', 'filament_feed.py', 'filament_detect.py', 'extruder.py')) or
+                    ('ace.py', 'filament_feed.py', 'filament_detect.py', 'extruder.py',
+                     'topcover_fan_auto.cfg')) or
                    (rel.startswith('docs/') and path.suffix in ('.md', '.svg')) or
                    (rel.startswith('tests/') and path.suffix in ('.py', '.ps1')) or
                    (rel.startswith('tools/') and path.suffix == '.py') or
@@ -44,7 +45,9 @@ def main():
     manifest = json.loads((ROOT / 'manifest.json').read_text(encoding='utf8'))
     version = manifest['release']
     assert re.fullmatch(r'\d+\.\d+\.\d+', version)
-    for item in manifest['files']:
+    components = [item for spec in manifest['components'].values() for item in spec['files']]
+    assert [item['payload'] for item in components] == ['payload/topcover_fan_auto.cfg']
+    for item in manifest['files'] + components:
         data = (ROOT / item['payload']).read_bytes()
         assert hashlib.sha256(data).hexdigest() == item['sha256'], item['payload']
     profile = json.loads((ROOT / 'tools/ace_usb/device-profile.json').read_text())

@@ -106,7 +106,7 @@ $script:WizardMessages = @{
     startup_failed = @('向导未能继续。请保留此窗口，并查看 START-HERE.html 的故障处理说明。', 'The wizard could not continue. Keep this window. Read the recovery instructions in START-HERE.en.html.')
     close_prompt = @('按回车关闭窗口', 'Press Enter to close this window')
     task_title = @('请选择下一步：', 'Choose the next step:')
-    task_ready = @('  1. U1 已准备好，安装或更新 ACE 适配', '  1. U1 is ready: install or update ACE integration')
+    task_ready = @('  1. U1 已准备好，安装或更新（ACE 适配、顶盖风扇控制，下一步选择）', '  1. U1 is ready: install or update (ACE integration, top cover fan control; chosen next)')
     task_usb = @('  2. 准备 U1 固件 U 盘，并查看屏幕操作指引', '  2. Prepare U1 firmware USB and follow the screen instructions')
     task_manual = @('  3. 手动安装：打开本地说明并退出', '  3. Manual installation: open the local guide and exit')
     task_ace = @('  4. ACE 固件检查、更新或查看上次更新结果', '  4. Check or update ACE firmware; inspect the last update')
@@ -146,6 +146,27 @@ $script:WizardMessages = @{
     ace_maintenance_done = @('ACE 固件流程已结束。本次没有安装或更改 U1 适配。需要安装适配时，重新打开向导并选择菜单 1。', 'The ACE firmware workflow is complete. U1 integration was not installed or changed. To install the integration, open the wizard again and select menu 1.')
     stage_bootstrap = @('准备固件 U 盘', 'Preparing firmware USB')
     stage_ace = @('ACE 固件准备与结果检查', 'ACE firmware preparation and result checks')
+    component_title = @('请选择要安装或更新的内容：', 'Choose what to install or update:')
+    component_ace = @('  1. ACE 适配（需要 ACE Pro 第一代）', '  1. ACE integration (needs an ACE Pro Gen 1)')
+    component_both = @('  2. ACE 适配 + U1 顶盖排风扇仓温控制', '  2. ACE integration + U1 top cover fan control by chamber temperature')
+    component_topcover = @('  3. 只装 U1 顶盖排风扇仓温控制（不需要 ACE）', '  3. U1 top cover fan control only (no ACE needed)')
+    component_prompt = @('请输入 1、2 或 3', 'Enter 1, 2, or 3')
+    component_invalid = @('请输入列表中的数字 1、2 或 3。', 'Enter 1, 2, or 3 from the list.')
+    topcover_prerequisites = @('U1 指定固件、Advanced Mode、Root Access 是否已准备好，官方顶盖是否已装好？', 'Are the required U1 firmware, Advanced Mode, and Root Access ready, and is the official top cover fitted?')
+    topcover_title = @('顶盖排风扇仓温控制（打印中生效，打印结束立即关闭）：', 'Top cover exhaust fan control (active while printing; off when the print ends):')
+    topcover_cool = @('  冷却模式：{0}°C 起转，{1}°C 全速，低于 {2}°C 关闭', '  Cooling modes: on at {0} C, full speed at {1} C, off below {2} C')
+    topcover_hot = @('  保温模式：{0}°C 起转，{1}°C 全速，低于 {2}°C 关闭', '  Heat retention: on at {0} C, full speed at {1} C, off below {2} C')
+    topcover_min = @('  最低转速：{0}%', '  Minimum speed: {0}%')
+    topcover_checks_passed = @('检查通过。下一步会备份、写入一个配置文件，并重新启动打印服务。', 'Checks passed. The next step makes a backup, writes one configuration file, and restarts the print service.')
+    topcover_install_question = @('是否开始安装？', 'Start installation?')
+    topcover_next = @('阈值可在手动安装的设置文件中修改，见 docs/configuration。向导不会开关风扇。', 'Thresholds can be changed in the settings file of the manual installation; see docs/configuration. The wizard does not switch the fan.')
+    remove_scope_title = @('打印机上装有两个组件，请选择卸载范围：', 'Two components are installed. Choose what to remove:')
+    remove_scope_all = @('  1. 全部卸载', '  1. Remove both')
+    remove_scope_topcover = @('  2. 只卸载顶盖排风扇仓温控制，保留 ACE 适配', '  2. Remove only the top cover fan control; keep ACE integration')
+    remove_scope_ace = @('  3. 只卸载 ACE 适配，保留顶盖排风扇仓温控制', '  3. Remove only ACE integration; keep the top cover fan control')
+    remove_notice_topcover = @('卸载前会先备份。只删除顶盖风扇控制的配置文件；ACE 适配、ACE 固件和 U1 固件版本都不变。', 'A backup is made first. Only the top cover fan configuration file is deleted. ACE integration, ACE firmware, and the U1 firmware version do not change.')
+    remove_question_part = @('是否按以上范围卸载？', 'Remove the items listed above?')
+    remove_done_part = @('卸载完成，Klipper 已就绪。', 'Removal is complete, and Klipper is ready.')
     existing_firmware_kept = @('已有安装默认保留 ACE 固件；需要主动检查或查看上次更新时使用菜单 4。', 'Existing installations keep ACE firmware by default. Use menu 4 to check it or inspect the last update.')
 }
 
@@ -194,6 +215,52 @@ function Select-WizardTask {
         if ($choice -in @('1', '2', '3', '4', '5')) { return $choice }
         Write-Host (Get-WizardText 'task_invalid') -ForegroundColor Yellow
     }
+}
+
+function Get-WizardProperty {
+    # Strict mode rejects a missing property; an older installer omits new ones.
+    param($Object, [string]$Name)
+    if ($null -eq $Object) { return $null }
+    $property = $Object.PSObject.Properties[$Name]
+    if ($null -eq $property) { return $null }
+    return $property.Value
+}
+
+function Select-WizardComponents {
+    # Returns the installer --components value.
+    Write-Host ''
+    Write-Host (Get-WizardText 'component_title') -ForegroundColor Cyan
+    foreach ($id in @('component_ace', 'component_both', 'component_topcover')) { Write-Host (Get-WizardText $id) }
+    while ($true) {
+        $choice = Read-Host (Get-WizardText 'component_prompt')
+        if ($choice -eq '1') { return 'ace' }
+        if ($choice -eq '2') { return 'ace,topcover' }
+        if ($choice -eq '3') { return 'topcover' }
+        Write-Host (Get-WizardText 'component_invalid') -ForegroundColor Yellow
+    }
+}
+
+function Select-WizardRemoveScope {
+    Write-Host ''
+    Write-Host (Get-WizardText 'remove_scope_title') -ForegroundColor Cyan
+    foreach ($id in @('remove_scope_all', 'remove_scope_topcover', 'remove_scope_ace')) { Write-Host (Get-WizardText $id) }
+    while ($true) {
+        $choice = Read-Host (Get-WizardText 'component_prompt')
+        if ($choice -eq '1') { return 'ace,topcover' }
+        if ($choice -eq '2') { return 'topcover' }
+        if ($choice -eq '3') { return 'ace' }
+        Write-Host (Get-WizardText 'component_invalid') -ForegroundColor Yellow
+    }
+}
+
+function Show-WizardTopcover {
+    param($Topcover)
+    $s = $Topcover.settings
+    Write-Host ''
+    Write-Host (Get-WizardText 'topcover_title') -ForegroundColor Cyan
+    Write-Host (Get-WizardText 'topcover_cool' @($s.cool_temp_on, $s.cool_temp_full, $s.cool_temp_off))
+    Write-Host (Get-WizardText 'topcover_hot' @($s.hot_temp_on, $s.hot_temp_full, $s.hot_temp_off))
+    Write-Host (Get-WizardText 'topcover_min' @([int][math]::Round(100 * [double]$s.min_speed)))
 }
 
 function Select-WizardRestore {
@@ -320,6 +387,7 @@ function Get-WizardBundleFiles {
     param([string]$Root)
     $names = @('installer.py', 'manifest.json', 'LICENSE', 'THIRD_PARTY.md', 'SOURCES.json',
         'payload/ace.py', 'payload/filament_feed.py', 'payload/filament_detect.py', 'payload/extruder.py',
+        'payload/topcover_fan_auto.cfg',
         'tools/ace_usb/wizard_backend.py', 'tools/ace_usb/ace_iap.py', 'tools/ace_usb/protocol.py',
         'tools/ace_usb/prepare_profile.py', 'tools/ace_usb/fetch_firmware.py',
         'tools/ace_usb/images.json', 'tools/ace_usb/device-profile.json')
@@ -340,6 +408,13 @@ function Get-WizardBundleFiles {
         if ($actual -ne $entry.sha256) { throw (New-WizardException 'bundle_hash') }
     }
     if (@($manifest.files.id | Select-Object -Unique).Count -ne 4) { throw (New-WizardException 'bundle_duplicate') }
+    $topcover = @($manifest.components.topcover.files)
+    if ($topcover.Count -ne 1) { throw (New-WizardException 'bundle_incomplete') }
+    if ($topcover[0].id -ne 'topcover_fan_auto.cfg' -or $topcover[0].payload -ne 'payload/topcover_fan_auto.cfg') {
+        throw (New-WizardException 'bundle_unknown')
+    }
+    $actual = (Get-FileHash -LiteralPath (Join-Path $Root $topcover[0].payload) -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $topcover[0].sha256) { throw (New-WizardException 'bundle_hash') }
     return $names
 }
 
@@ -410,18 +485,20 @@ function Get-WizardErrorHint {
 }
 
 function Get-RemoteWizardCommand {
-    param([string]$RemoteDir, [ValidateSet('status', 'check', 'install', 'remove-check', 'remove')][string]$Action)
+    param([string]$RemoteDir, [ValidateSet('status', 'check', 'install', 'remove-check', 'remove')][string]$Action,
+          [ValidateSet('', 'ace', 'topcover', 'ace,topcover')][string]$Components = '')
     if ($RemoteDir -notmatch '^/userdata/ultimate-u1-ace-stage-[0-9]{8}-[0-9]{6}-[a-f0-9]{8}$') { throw (New-WizardException 'unsafe_directory') }
     $command = "cd '$RemoteDir' || exit 1; python3 installer.py $Action"
     if ($Action -in @('check', 'install')) { $command += ' --settings config/settings.local.json' }
+    if ($Components -and $Action -ne 'status') { $command += ' --components ' + $Components }
     # Keep installer diagnostics in its stage directory. Never hide SSH prompts.
     $command += ' 2> wizard-' + $Action + '.err; result=$?; if [ "$result" -ne 0 ]; then cat wizard-' + $Action + '.err; fi; exit "$result"'
     return $command
 }
 
 function Invoke-WizardRemoteJson {
-    param([string]$Ssh, [string]$Target, [string]$RemoteDir, [string]$Action, [string]$LogFile)
-    $remoteCommand = Get-RemoteWizardCommand $RemoteDir $Action
+    param([string]$Ssh, [string]$Target, [string]$RemoteDir, [string]$Action, [string]$LogFile, [string]$Components = '')
+    $remoteCommand = Get-RemoteWizardCommand $RemoteDir $Action $Components
     $result = Invoke-WizardNative $Ssh @('-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3', $Target, $remoteCommand)
     Add-Content -LiteralPath $LogFile -Encoding UTF8 -Value ("`r`nAction: $Action; exit: " + $result.ExitCode + "`r`n" + $result.Output)
     if ($result.ExitCode -ne 0) { throw (New-WizardException 'remote_error' @((Get-WizardErrorHint $result.Output))) }
@@ -448,6 +525,7 @@ function Start-U1Wizard {
     $installStarted = $false
     $removeStarted = $false
     $restore = ''
+    $components = ''
     $stage = (Get-WizardText 'stage_prepare')
     try {
         Select-WizardLanguage
@@ -473,13 +551,19 @@ function Start-U1Wizard {
                 return 0
             }
         }
+        if ($task -in @('1', '2')) { $components = Select-WizardComponents }
+        $topcoverOnly = ($components -eq 'topcover')
         if ($task -eq '2') {
             $stage = Get-WizardText 'stage_bootstrap'
             if (-not (Invoke-WizardBootstrap -BundleRoot $BundleRoot)) { return 2 }
             $stage = Get-WizardText 'stage_prepare'
         }
-        Write-Host (Get-WizardText 'guide_first')
-        if (-not (Read-WizardChoice (Get-WizardText 'prerequisites_question') (Get-WizardText 'prerequisites_yes') (Get-WizardText 'prerequisites_no'))) { return 2 }
+        if ($topcoverOnly) {
+            if (-not (Read-WizardChoice (Get-WizardText 'topcover_prerequisites') (Get-WizardText 'prerequisites_yes') (Get-WizardText 'prerequisites_no'))) { return 2 }
+        } else {
+            Write-Host (Get-WizardText 'guide_first')
+            if (-not (Read-WizardChoice (Get-WizardText 'prerequisites_question') (Get-WizardText 'prerequisites_yes') (Get-WizardText 'prerequisites_no'))) { return 2 }
+        }
         Write-Host (Get-WizardText 'cold_notice')
         if (-not (Read-WizardChoice (Get-WizardText 'cold_question') (Get-WizardText 'yes') (Get-WizardText 'no_exit'))) { return 2 }
         $files = @(Get-WizardBundleFiles $BundleRoot)
@@ -524,6 +608,35 @@ function Start-U1Wizard {
         Write-Host (Get-WizardText 'step_upload') -ForegroundColor Cyan
         $copy = Invoke-WizardNative $scp @('-O', '-o', 'ConnectTimeout=15', '-r', $bundle, ($target + ':' + $remoteDir))
         if ($copy.ExitCode -ne 0) { throw (New-WizardException 'upload_failed') }
+        if ($topcoverOnly) {
+            # No ACE stage: the printer installer itself refuses to run while an
+            # ACE firmware operation is unfinished.
+            $stage = (Get-WizardText 'stage_check')
+            Write-Host ''
+            Write-Host (Get-WizardText 'step_check') -ForegroundColor Cyan
+            $check = Invoke-WizardRemoteJson $ssh $target $remoteDir 'check' $logFile $components
+            $fan = Get-WizardProperty $check 'topcover'
+            $checked = @((Get-WizardProperty $check 'components') | Where-Object { $_ })
+            if ($check.compatible -ne $true -or $check.read_only -ne $true -or $null -eq $fan -or
+                $checked.Count -ne 1 -or $checked[0] -ne 'topcover') {
+                throw (New-WizardException 'installer_mismatch')
+            }
+            Show-WizardTopcover $fan
+            Write-Host (Get-WizardText 'topcover_checks_passed')
+            if (-not (Read-WizardChoice (Get-WizardText 'topcover_install_question') (Get-WizardText 'install_yes') (Get-WizardText 'install_no'))) { return 2 }
+            $stage = (Get-WizardText 'stage_install')
+            $installStarted = $true
+            Write-Host ''
+            Write-Host (Get-WizardText 'step_install') -ForegroundColor Cyan
+            $result = Invoke-WizardRemoteJson $ssh $target $remoteDir 'install' $logFile $components
+            if ($result.installed -ne $true -or $result.ready_samples -lt 3) { throw (New-WizardException 'install_incomplete') }
+            Write-Host ''
+            Write-Host (Get-WizardText 'step_done') -ForegroundColor Green
+            Write-Host (Get-WizardText 'backup_id' @($result.backup))
+            Write-Host (Get-WizardText 'topcover_next')
+            Write-Host (Get-WizardText 'log_local' @($logFile))
+            return 0
+        }
         # A previous firmware worker can still own the port while Klipper is stopped.
         # Inspect that durable result before the normal printer status check.
         $stage = Get-WizardText 'stage_ace'
@@ -547,6 +660,17 @@ function Start-U1Wizard {
                 Write-Host (Get-WizardText 'remove_nothing') -ForegroundColor Green
                 return 0
             }
+            $scope = ''
+            $planned = @((Get-WizardProperty $plan 'components') | Where-Object { $_ })
+            if ($planned.Count -eq 2) {
+                $scope = Select-WizardRemoveScope
+                if ($scope -ne 'ace,topcover') {
+                    $plan = Invoke-WizardRemoteJson $ssh $target $remoteDir 'remove-check' $logFile $scope
+                    if ($plan.read_only -ne $true -or $plan.removable -ne $true) { throw (New-WizardException 'installer_mismatch') }
+                    $planned = @((Get-WizardProperty $plan 'components') | Where-Object { $_ })
+                }
+            }
+            $partial = ($planned.Count -gt 0 -and -not ($planned -contains 'ace'))
             if (@($plan.restore_from_firmware).Count) {
                 Write-Host (Get-WizardText 'remove_restore_title') -ForegroundColor Cyan
                 foreach ($name in @($plan.restore_from_firmware)) { Write-Host (Get-WizardText 'remove_item' @([string]$name)) }
@@ -555,17 +679,25 @@ function Start-U1Wizard {
                 Write-Host (Get-WizardText 'remove_delete_title') -ForegroundColor Cyan
                 foreach ($name in @($plan.delete)) { Write-Host (Get-WizardText 'remove_item' @([string]$name)) }
             }
-            Write-Host (Get-WizardText 'remove_detection' @([string]$plan.previous_filament_detection, [string]$plan.filament_detection))
-            Write-Host (Get-WizardText 'remove_notice') -ForegroundColor Yellow
-            if (-not (Read-WizardChoice (Get-WizardText 'remove_question') (Get-WizardText 'remove_yes') (Get-WizardText 'remove_no'))) { return 2 }
+            if ($partial) {
+                Write-Host (Get-WizardText 'remove_notice_topcover') -ForegroundColor Yellow
+                if (-not (Read-WizardChoice (Get-WizardText 'remove_question_part') (Get-WizardText 'remove_yes') (Get-WizardText 'remove_no'))) { return 2 }
+            } else {
+                Write-Host (Get-WizardText 'remove_detection' @([string]$plan.previous_filament_detection, [string]$plan.filament_detection))
+                Write-Host (Get-WizardText 'remove_notice') -ForegroundColor Yellow
+                $question = 'remove_question'
+                if ($scope -eq 'ace') { $question = 'remove_question_part' }
+                if (-not (Read-WizardChoice (Get-WizardText $question) (Get-WizardText 'remove_yes') (Get-WizardText 'remove_no'))) { return 2 }
+            }
             $stage = Get-WizardText 'stage_remove'
             $removeStarted = $true
             Write-Host ''
             Write-Host (Get-WizardText 'step_remove') -ForegroundColor Cyan
-            $result = Invoke-WizardRemoteJson $ssh $target $remoteDir 'remove' $logFile
+            $result = Invoke-WizardRemoteJson $ssh $target $remoteDir 'remove' $logFile $scope
             if ($result.removed -ne $true -or $result.ready_samples -lt 3) { throw (New-WizardException 'remove_incomplete') }
             Write-Host ''
-            Write-Host (Get-WizardText 'remove_done') -ForegroundColor Green
+            if ($scope -in @('ace', 'topcover') -or $partial) { Write-Host (Get-WizardText 'remove_done_part') -ForegroundColor Green }
+            else { Write-Host (Get-WizardText 'remove_done') -ForegroundColor Green }
             Write-Host (Get-WizardText 'backup_id' @($result.backup))
             Write-Host (Get-WizardText 'remove_next')
             Write-Host (Get-WizardText 'log_local' @($logFile))
@@ -621,18 +753,21 @@ function Start-U1Wizard {
         $stage = (Get-WizardText 'stage_check')
         Write-Host ''
         Write-Host (Get-WizardText 'step_check') -ForegroundColor Cyan
-        $check = Invoke-WizardRemoteJson $ssh $target $remoteDir 'check' $logFile
+        $check = Invoke-WizardRemoteJson $ssh $target $remoteDir 'check' $logFile $components
         if ($check.compatible -ne $true -or $check.read_only -ne $true -or $check.fresh_install -isnot [bool] -or $check.fresh_install -eq $existing) {
             throw (New-WizardException 'state_changed')
         }
+        $fan = Get-WizardProperty $check 'topcover'
+        if ($components -eq 'ace,topcover' -and $null -eq $fan) { throw (New-WizardException 'installer_mismatch') }
         Show-WizardSettings $check.effective_settings
+        if ($null -ne $fan) { Show-WizardTopcover $fan }
         Write-Host (Get-WizardText 'checks_passed')
         if (-not (Read-WizardChoice (Get-WizardText 'install_question') (Get-WizardText 'install_yes') (Get-WizardText 'install_no'))) { return 2 }
         $stage = (Get-WizardText 'stage_install')
         $installStarted = $true
         Write-Host ''
         Write-Host (Get-WizardText 'step_install') -ForegroundColor Cyan
-        $result = Invoke-WizardRemoteJson $ssh $target $remoteDir 'install' $logFile
+        $result = Invoke-WizardRemoteJson $ssh $target $remoteDir 'install' $logFile $components
         if ($result.installed -ne $true -or $result.ready_samples -lt 3) { throw (New-WizardException 'install_incomplete') }
         Write-Host ''
         Write-Host (Get-WizardText 'step_done') -ForegroundColor Green

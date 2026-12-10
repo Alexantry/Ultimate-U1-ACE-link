@@ -24,6 +24,7 @@ class FakeHost(I.Host):
         self.actions = []; self.active = False; self.ready_failure = False
         self.snapshot_override = None; self.fail_write = None
         self.rfid_actions = []; self.openrfid_running = False
+        self.topcover_ignored = False
         self.candidates = [I.DEFAULTS['serial']]
         self.initial = {
             'webhooks': {'state': 'ready'}, 'print_stats': {'state': 'standby'},
@@ -86,6 +87,12 @@ class FakeHost(I.Host):
                 'last_error': None, 'feed_assist_index': -1, 'preload_queue': [],
                 'dryer_status': {'status': 'stop'}, 'rfid_sync': [None]*4,
                 'gate_status': [0, 0, 0, 0], 'port_version': 'port7' if self.active else 'prior'}
+        top = self.read(I.TOPCOVER_CONFIG)
+        if top is not None and not self.topcover_ignored:
+            # Klipper reports macro variables as the text written in the file.
+            variables = dict(I.re.findall(r'(?m)^(variable_\w+): (\S+)\r?$', top.decode()))
+            for name in I.TOPCOVER_SECTIONS:
+                s['configfile']['settings'][name] = variables if name.endswith('_fan_auto') and name.startswith('gcode_macro') else {}
         if self.snapshot_override:
             self.snapshot_override(s)
         return s
@@ -152,13 +159,38 @@ class Fixture:
         return {str(p.relative_to(self.host.root)): p.read_bytes()
                 for p in self.host.root.rglob('*') if p.is_file() and 'ultimate-u1-ace-link' not in str(p)}
 
-    def remove(self):
+    def remove(self, components=None):
         with patch.object(I.time, 'sleep', return_value=None):
-            return self.installer.remove()
+            return self.installer.remove(components)
 
-    def install(self):
+    def install(self, components=None):
         with patch.object(I.time, 'sleep', return_value=None):
-            return self.installer.install(self.settings)
+            return self.installer.install(self.settings, components)
+
+    def rollback(self):
+        with patch.object(I.time, 'sleep', return_value=None):
+            return self.installer.rollback()
+
+    def enable_topcover(self):
+        """Add the top cover component: real payload, virtual firmware evidence."""
+        payload = (Path(__file__).resolve().parents[1] / 'payload' / I.TOPCOVER_ID).read_bytes()
+        (self.bundle / 'payload' / I.TOPCOVER_ID).write_bytes(payload)
+        self.put('/purifier.py', b'reviewed purifier')
+        self.manifest['components'] = {'topcover': {
+            'version': 'topcover-test',
+            'firmware_checks': [{'path': '/purifier.py', 'sha256': I.digest(b'reviewed purifier')}],
+            'files': [{'id': I.TOPCOVER_ID, 'payload': 'payload/' + I.TOPCOVER_ID,
+                       'destination': I.TOPCOVER_CONFIG, 'sha256': I.digest(payload),
+                       'accepted_source_sha256': [None, I.digest(b'# hand-installed earlier\n')]}]}}
+        self.write_manifest()
+        self.installer = I.Installer(self.bundle, self.host)
+        self.host.initial['configfile']['settings'].update({
+            'purifier': {'exhaust_fan_name': 'exhaust_fan', 'inner_fan_name': 'circulation_fan',
+                         'external_temp_sensor': 'cavity'},
+            'fan': {'exhaust_fan': 'exhaust_fan', 'exhaust_fan_id': 3},
+            'fan_generic exhaust_fan': {}, 'fan_generic circulation_fan': {},
+            'temperature_sensor cavity': {}})
+        return payload
 
 
 class InstallerTests(unittest.TestCase):
@@ -321,9 +353,9 @@ class InstallerTests(unittest.TestCase):
 
     def test_ready_failure_restores_all_originals(self):
         before = self.f.bytes(); real_ready = self.f.installer.ready
-        def reject_new(before, version=None, settings=None, timeout=110):
+        def reject_new(before, version=None, settings=None, timeout=110, **extra):
             if version: raise RuntimeError('simulated new startup failure')
-            return real_ready(before, version, settings, timeout)
+            return real_ready(before, version, settings, timeout, **extra)
         self.f.installer.ready = reject_new
         with patch.object(I.time, 'sleep', return_value=None):
             with self.assertRaisesRegex(RuntimeError, 'new startup failure'):
@@ -776,3 +808,245 @@ class InstallerTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ComponentTests(unittest.TestCase):
+    """The ACE integration and the top cover fan control install independently."""
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
+        self.f = Fixture(self.temp.name)
+        self.payload = self.f.enable_topcover()
+
+    def receipt(self):
+        return json.loads(self.f.host.read(I.RECEIPT))
+
+    def test_release_manifest_matches_the_shipped_top_cover_payload(self):
+        root = Path(__file__).resolve().parents[1]
+        manifest = json.loads((root / 'manifest.json').read_text(encoding='utf-8'))
+        item = manifest['components']['topcover']['files'][0]
+        self.assertEqual(item['sha256'], I.digest(self.payload))
+        self.assertEqual(item['destination'], I.TOPCOVER_CONFIG)
+        # The shipped file already carries the default thresholds.
+        self.assertEqual(I.configured_topcover(self.payload, I.validate_topcover({})), self.payload)
+
+    def test_top_cover_alone_needs_no_ace_no_calibration_and_no_empty_heads(self):
+        self.f.settings = {}
+        self.f.host.initial['filament_motion_sensor e0_filament']['filament_detected'] = True
+        before = self.f.bytes()
+        outcome = self.f.install(['topcover'])
+        self.assertEqual(outcome['components'], ['topcover'])
+        self.assertEqual(self.f.host.actions, ['stop', 'start'])
+        self.assertEqual(self.f.host.rfid_actions, [])
+        after = self.f.bytes()
+        changed = {k for k in set(before) | set(after) if before.get(k) != after.get(k)}
+        self.assertEqual(changed, {str(Path(I.TOPCOVER_CONFIG.lstrip('/')))})
+        self.assertEqual(self.f.host.read(I.TOPCOVER_CONFIG), self.payload)
+        receipt = self.receipt()
+        self.assertEqual(receipt['components'], ['topcover'])
+        self.assertNotIn('settings', receipt)
+        self.f.rollback()
+        self.assertEqual(before, self.f.bytes())
+        self.assertIsNone(self.f.host.read(I.RECEIPT))
+
+    def test_default_selection_is_the_ace_only(self):
+        outcome = self.f.install()
+        self.assertEqual(outcome['components'], ['ace'])
+        self.assertIsNone(self.f.host.read(I.TOPCOVER_CONFIG))
+        self.assertEqual(self.receipt()['components'], ['ace'])
+
+    def test_settings_file_selects_components_and_command_line_overrides_it(self):
+        self.f.settings = dict(self.f.settings, components=['ace', 'topcover'])
+        self.assertEqual(self.f.installer.prepare(self.f.settings)['components'], ['ace', 'topcover'])
+        self.assertEqual(self.f.installer.prepare(self.f.settings, 'topcover')['components'], ['topcover'])
+        for bad in ([], ['fan'], ['ace', 'ace'], 'ace,,nozzle', 5):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                self.f.installer.prepare(self.f.settings, bad)
+
+    def test_both_components_install_in_one_transaction_and_roll_back_together(self):
+        before = self.f.bytes()
+        outcome = self.f.install(['topcover', 'ace'])
+        self.assertEqual(outcome['components'], ['ace', 'topcover'])
+        self.assertEqual(self.f.host.actions, ['stop', 'start'])
+        self.assertEqual(self.receipt()['components'], ['ace', 'topcover'])
+        self.assertIsNotNone(self.f.host.read(I.ACE_CONFIG))
+        self.assertEqual(self.f.host.read(I.TOPCOVER_CONFIG), self.payload)
+        self.f.rollback()
+        self.assertEqual(before, self.f.bytes())
+
+    def test_adding_the_top_cover_later_leaves_the_ace_installation_untouched(self):
+        self.f.install()
+        ace_only = self.receipt(); installed = self.f.bytes()
+        self.f.host.actions.clear(); self.f.host.rfid_actions.clear()
+        self.f.settings = {}
+        self.f.install(['topcover'])
+        self.assertEqual(self.f.host.rfid_actions, [])
+        receipt = self.receipt()
+        self.assertEqual(receipt['components'], ['ace', 'topcover'])
+        for key in ('version', 'settings', 'filament_detection', 'serial_selection'):
+            self.assertEqual(receipt[key], ace_only[key])
+        after = self.f.bytes()
+        self.assertEqual({k for k in after if after[k] != installed.get(k)},
+                         {str(Path(I.TOPCOVER_CONFIG.lstrip('/')))})
+        # Rolling back the latest transaction removes only the top cover part.
+        self.f.rollback()
+        self.assertEqual(installed, self.f.bytes())
+        self.assertEqual(self.receipt(), ace_only)
+
+    def test_ace_update_keeps_the_recorded_top_cover_component(self):
+        self.f.settings = {'topcover': {'hot_temp_on': 50, 'hot_temp_full': 56}}
+        self.f.install(['topcover'])
+        self.f.settings = dict(I.DEFAULTS, calibrated_acknowledged=True)
+        self.f.install(['ace'])
+        receipt = self.receipt()
+        self.assertEqual(receipt['components'], ['ace', 'topcover'])
+        self.assertEqual(receipt['topcover']['settings']['hot_temp_on'], 50.0)
+        self.assertIn(b'variable_hot_temp_on: 50.0', self.f.host.read(I.TOPCOVER_CONFIG))
+
+    def test_thresholds_are_written_verified_and_kept_until_replaced(self):
+        self.f.settings = {'topcover': {'cool_temp_on': 42, 'cool_temp_off': 39.5, 'min_speed': 0.5}}
+        outcome = self.f.install(['topcover'])
+        text = self.f.host.read(I.TOPCOVER_CONFIG).decode()
+        for line in ('variable_temp_on: 42.0', 'variable_temp_off: 39.5', 'variable_temp_full: 46.0',
+                     'variable_speed_min: 0.5', 'variable_hot_temp_on: 45.0'):
+            self.assertIn(line + '\n', text)
+        self.assertEqual(outcome['topcover']['settings']['cool_temp_on'], 42.0)
+        self.f.settings = {}
+        self.f.install(['topcover'])  # No thresholds given: the installed ones stay.
+        self.assertEqual(self.f.host.read(I.TOPCOVER_CONFIG).decode(), text)
+        self.f.settings = {'topcover': {}}
+        self.f.install(['topcover'])  # Explicit empty settings return to the defaults.
+        self.assertEqual(self.f.host.read(I.TOPCOVER_CONFIG), self.payload)
+
+    def test_invalid_thresholds_are_refused_before_any_change(self):
+        before = self.f.bytes()
+        for bad in ({'cool_temp_on': 38}, {'hot_temp_full': 45}, {'min_speed': 0}, {'min_speed': 1.5},
+                    {'cool_temp_on': '40'}, {'cool_temp_on': True}, {'cool_temp_full': 90},
+                    {'unknown': 1}, [], 'x'):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                self.f.settings = {'topcover': bad}
+                self.f.install(['topcover'])
+        self.assertEqual(before, self.f.bytes()); self.assertEqual(self.f.host.actions, [])
+
+    def test_unsupported_printer_firmware_or_conflicting_macro_is_refused(self):
+        self.f.settings = {}
+        before = self.f.bytes()
+        settings = self.f.host.initial['configfile']['settings']
+        saved = settings.pop('purifier')
+        with self.assertRaisesRegex(RuntimeError, 'no supported top cover'): self.f.install(['topcover'])
+        settings['purifier'] = saved
+        settings['fan']['exhaust_fan_id'] = 4
+        with self.assertRaisesRegex(RuntimeError, 'no supported top cover'): self.f.install(['topcover'])
+        settings['fan']['exhaust_fan_id'] = 3
+        self.f.put('/purifier.py', b'another firmware build')
+        with self.assertRaisesRegex(RuntimeError, 'Unsupported firmware for the top cover'): self.f.install(['topcover'])
+        self.f.put('/purifier.py', b'reviewed purifier')
+        self.assertEqual(before, self.f.bytes())
+        for section in ('[gcode_macro M106]', '[gcode_macro set_purifier_mode]', '  [ delayed_gcode topcover_fan_auto ]'):
+            with self.subTest(section=section):
+                self.f.put(I.CONFIG_ROOT + '/extended/klipper/mine.cfg', (section + '\ngcode:\n').encode())
+                with self.assertRaisesRegex(RuntimeError, 'already overrides'): self.f.install(['topcover'])
+        self.assertEqual(self.f.host.actions, [])
+
+    def test_missing_component_in_package_and_tampered_payload_are_refused(self):
+        self.f.settings = {}
+        (self.f.bundle / 'payload' / I.TOPCOVER_ID).write_bytes(self.payload + b'# changed\n')
+        with self.assertRaisesRegex(RuntimeError, 'Payload hash mismatch'): self.f.install(['topcover'])
+        del self.f.manifest['components']; self.f.write_manifest()
+        self.f.installer = I.Installer(self.f.bundle, self.f.host)
+        with self.assertRaisesRegex(RuntimeError, 'no top cover component'): self.f.install(['topcover'])
+        self.assertEqual(self.f.host.actions, [])
+
+    def test_hand_installed_file_is_adopted_only_when_its_content_is_known(self):
+        self.f.settings = {}
+        self.f.put(I.TOPCOVER_CONFIG, b'# my own edits\n')
+        self.f.host.topcover_ignored = True
+        with self.assertRaisesRegex(RuntimeError, 'Unknown modified top cover'): self.f.install(['topcover'])
+        with self.assertRaisesRegex(RuntimeError, 'Unknown modified top cover'): self.f.remove(['topcover'])
+        self.f.put(I.TOPCOVER_CONFIG, b'# hand-installed earlier\n')
+        before = self.f.bytes()
+        self.f.host.topcover_ignored = False
+        self.f.install(['topcover'])
+        self.assertEqual(self.f.host.read(I.TOPCOVER_CONFIG), self.payload)
+        self.f.rollback()
+        self.assertEqual(before, self.f.bytes())
+
+    def test_load_failure_restores_the_previous_configuration(self):
+        self.f.settings = {}
+        before = self.f.bytes()
+        self.f.host.topcover_ignored = True  # Klipper starts but the macros are absent.
+        with contextlib.redirect_stderr(io.StringIO()) as err, \
+                patch.object(I.time, 'monotonic', side_effect=itertools.count()), \
+                patch.object(I.time, 'sleep', return_value=None):
+            with self.assertRaisesRegex(RuntimeError, 'Top cover fan control is not loaded'):
+                self.f.installer.install({}, ['topcover'])
+        self.assertIn('Automatic rollback VERIFIED', err.getvalue())
+        self.assertEqual(before, self.f.bytes())
+        self.assertIsNone(self.f.host.read(I.RECEIPT))
+
+    def test_removing_one_component_keeps_the_other_and_can_be_rolled_back(self):
+        self.f.install(['ace', 'topcover'])
+        both = self.f.bytes(); both_receipt = self.receipt()
+        self.f.host.actions.clear(); self.f.host.rfid_actions.clear()
+        # The ACE stays, so loaded heads do not block removing the fan control.
+        self.f.host.initial['filament_motion_sensor e1_filament']['filament_detected'] = True
+        outcome = self.f.remove(['topcover'])
+        self.assertEqual(outcome['components'], ['topcover'])
+        self.assertEqual(outcome['restored_or_deleted'], [I.TOPCOVER_CONFIG])
+        self.assertEqual(self.f.host.rfid_actions, [])
+        self.assertIsNone(self.f.host.read(I.TOPCOVER_CONFIG))
+        receipt = self.receipt()
+        self.assertEqual(receipt['components'], ['ace'])
+        self.assertNotIn('topcover', receipt)
+        self.assertNotIn(I.TOPCOVER_CONFIG, receipt['installed_hashes'])
+        self.assertEqual(receipt['settings'], both_receipt['settings'])
+        self.f.rollback()
+        self.assertEqual(both, self.f.bytes())
+        self.assertEqual(self.receipt(), both_receipt)
+
+    def test_removing_the_ace_keeps_the_top_cover_component(self):
+        self.f.install(['ace', 'topcover'])
+        outcome = self.f.remove(['ace'])
+        self.assertEqual(outcome['components'], ['ace'])
+        self.assertIsNone(self.f.host.read(I.ACE_CONFIG))
+        self.assertEqual(self.f.host.read(I.TOPCOVER_CONFIG), self.payload)
+        receipt = self.receipt()
+        self.assertEqual(receipt['components'], ['topcover'])
+        for key in ('version', 'settings', 'filament_detection', 'serial_selection'):
+            self.assertNotIn(key, receipt)
+        self.assertIn(I.TOPCOVER_CONFIG, receipt['installed_hashes'])
+        self.assertFalse(set(receipt['installed_hashes']) & (set(I.DESTINATIONS.values()) | {I.ACE_CONFIG}))
+
+    def test_remove_without_a_choice_removes_everything_installed(self):
+        original = self.f.bytes()
+        self.f.install(['ace', 'topcover'])
+        plan = self.f.installer.removal()
+        self.assertEqual(plan['components'], ['ace', 'topcover'])
+        outcome = self.f.remove()
+        self.assertEqual(outcome['components'], ['ace', 'topcover'])
+        self.assertIsNone(self.f.host.read(I.TOPCOVER_CONFIG))
+        self.assertIsNone(self.f.host.read(I.RECEIPT))
+        # Installation enables persistence; removal leaves that system flag alone.
+        after = self.f.bytes(); after.pop(str(Path(I.DEBUG.lstrip('/'))), None)
+        self.assertEqual(original, after)
+
+    def test_top_cover_only_installation_is_removed_without_ace_conditions(self):
+        self.f.settings = {}
+        before = self.f.bytes()
+        self.f.install(['topcover'])
+        self.f.host.initial['filament_motion_sensor e2_filament']['filament_detected'] = True
+        plan = self.f.installer.removal()
+        self.assertEqual(plan['components'], ['topcover'])
+        self.assertIsNone(plan['rfid_before'])
+        self.f.remove()
+        self.assertEqual(before, self.f.bytes())
+        self.assertIsNone(self.f.host.read(I.RECEIPT))
+        with self.assertRaisesRegex(RuntimeError, 'Nothing to remove'): self.f.remove(['topcover'])
+
+    def test_receipt_from_an_earlier_release_counts_as_an_ace_installation(self):
+        self.f.install()
+        receipt = self.receipt(); del receipt['components']
+        self.f.put(I.RECEIPT, I.json_bytes(receipt))
+        self.assertEqual(self.f.installer.removal()['components'], ['ace'])
+        self.f.settings = {}
+        self.f.install(['topcover'])
+        self.assertEqual(self.receipt()['components'], ['ace', 'topcover'])

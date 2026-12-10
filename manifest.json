@@ -80,5 +80,36 @@
         "15ea267bc182772317978de72bd6b43a06aaddec75a8f8c867b655011653cd8e"
       ]
     }
-  ]
+  ],
+  "components": {
+    "topcover": {
+      "version": "topcover-fan-auto-1",
+      "firmware_checks": [
+        {
+          "path": "/home/lava/klipper/klippy/extras/purifier.py",
+          "sha256": "54c7d6416f8dd5a75bcdcb34c098b3e44555e2b1c994f340e05f0d0bb03fc098"
+        },
+        {
+          "path": "/home/lava/klipper/klippy/extras/fan.py",
+          "sha256": "ee39ec877c6f98a810bba762fcf95af28165db094e1cc6e88064d147e6d23220"
+        },
+        {
+          "path": "/home/lava/klipper/klippy/extras/fan_generic.py",
+          "sha256": "ec97458d78b45288b7281e9487ef0ef8beea35a10238c4d0d846b1a0280d8763"
+        }
+      ],
+      "files": [
+        {
+          "id": "topcover_fan_auto.cfg",
+          "payload": "payload/topcover_fan_auto.cfg",
+          "destination": "/home/lava/printer_data/config/extended/klipper/topcover_fan_auto.cfg",
+          "sha256": "be81e7b1067023591827eed0019b3850e0cf78775ee405243e1948e1d399fe6a",
+          "accepted_source_sha256": [
+            null,
+            "b606d60f589cfe8d528f6903356c1932df1748238b9a8a33877e5fce55772fd1"
+          ]
+        }
+      ]
+    }
+  }
 }

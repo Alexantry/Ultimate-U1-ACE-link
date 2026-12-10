@@ -16,6 +16,19 @@ Neither method requires Codex or an API key.
 - **Manual.** It skips `START-HERE.cmd` and `Install.ps1`, but it still executes **installer.py** on the printer. An installation script does run.
 - **Manual pages.** Read [the English manual](installation.md) or [the Chinese manual](installation.zh-CN.md). The extracted package has the same steps and copyable commands in **MANUAL-INSTALL.html** and **MANUAL-INSTALL.zh-CN.html**. Opening a manual does not execute it. The wizard has a separate manual-guide menu entry.
 
+## Components
+
+The installer has two components. Select them in wizard menu 1, or with `--components` in a manual installation.
+
+| Selection | `--components` | Needs |
+| --- | --- | --- |
+| ACE integration (default) | `ace` | ACE Pro Gen 1, settings file |
+| ACE integration and top cover fan control | `ace,topcover` | ACE Pro Gen 1, official top cover |
+| Top cover fan control only | `topcover` | Official top cover. No ACE, no settings file. |
+
+A component that is already installed stays installed when you install the other one later.
+See [top cover fan control](topcover-fan.md).
+
 ## Inspect the source
 
 | File | Purpose |
@@ -27,7 +40,7 @@ Neither method requires Codex or an API key.
 | [wizard_backend.py](../tools/ace_usb/wizard_backend.py) | Run persistent ACE maintenance transactions on the U1 with the existing protocol tools. |
 | [installer.py](../installer.py) | Check compatibility, save backups, configure the printer, and verify the result. |
 | [manifest.json](../manifest.json) | List supported firmware identities and payload hashes. |
-| [payload](../payload) | Provide the four printer integration modules. |
+| [payload](../payload) | Provide the four printer integration modules and the top cover fan configuration. |
 
 - The launcher is readable source, not a closed binary executable.
 - `START-HERE.cmd` applies `ExecutionPolicy Bypass` only to its PowerShell process. It does not save a system execution-policy change.

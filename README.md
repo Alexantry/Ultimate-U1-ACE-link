@@ -37,6 +37,8 @@ The functions new in v0.1.7 (runout continuation, removal, and restore) have off
 > **Do not copy the old SnapAce `filament_feed.py` or `extruder.py` onto U1 firmware 2.0.**
 > This project replaces the SnapAce software installation. Use the upstream project only for the hardware connection.
 
+Menu 1 of the wizard asks what to install: the ACE integration, the ACE integration with the optional [top cover fan control](docs/topcover-fan.md), or the top cover fan control alone (no ACE needed). The top cover component is not in the v0.1.7 ZIP yet; it is in the source on `main`.
+
 For a first installation, read the illustrated [quick start](docs/quick-start.md).
 If you do not want to run the wizard, follow the [manual installation](docs/installation.md) and run each command yourself.
 
@@ -75,6 +77,7 @@ For spools without a supported tag, enter the material on the U1. See the [NFC n
 | Firmware | [U1 firmware preparation](docs/u1-preparation.md) · [ACE firmware wizard](docs/ace-wizard.md) |
 | Daily use and tuning | [Daily use](docs/daily-use.md) · [Settings and calibration](docs/configuration.md) |
 | Problems | [Troubleshooting](docs/troubleshooting.md) · [Update and rollback](docs/update-and-rollback.md) |
+| Official top cover | [Top cover fan control](docs/topcover-fan.md) (optional component) |
 | Removal | [Remove and restore](docs/restore.md) |
 | Test scope | [Validation](docs/validation.md) · [Changes](CHANGELOG.md) · [Glossary](docs/glossary.md) |
 

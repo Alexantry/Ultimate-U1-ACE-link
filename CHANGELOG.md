@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+Optional component: top cover fan control. Component selection at installation.
+
+**No physical print test.** Offline checks, and a simulated test on one U1. The package version text is unchanged.
+
+- New component `topcover` for a U1 with the official top cover. The exhaust fan speed follows the chamber temperature, the fan stops when the print ends, and heat retention has its own threshold. See [top cover fan control](docs/topcover-fan.md).
+- `installer.py` accepts `--components ace`, `topcover`, or `ace,topcover` for `check`, `install`, `remove-check`, and `remove`. Without the option, installation is the ACE integration as before, and removal covers every installed component.
+- The top cover component alone needs no ACE, no settings file, and no ACE firmware stage.
+- The wizard asks what to install in menus 1 and 2, and what to remove when both components are installed.
+- The installation record keeps the list of installed components. A record from an earlier version counts as the ACE integration.
+
+---
+
 Tolerate a short ACE disconnection during a print.
 
 **No physical test.** Offline checks only. The package version text is unchanged.

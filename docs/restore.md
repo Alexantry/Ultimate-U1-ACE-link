@@ -38,6 +38,8 @@ Removal does these things and changes no other file:
 - Sets filament detection from External back to the firmware default, Snapmaker. A different mode that you selected stays.
 - Makes a backup first. If removal fails, it restores the state before removal.
 
+If the optional [top cover fan control](topcover-fan.md) is installed too, removal also deletes `topcover_fan_auto.cfg`. The wizard asks which component to remove. In the manual procedure, add `--components ace` or `--components topcover` to both commands to remove one and keep the other.
+
 After removal, the U1 cannot load or unload through the ACE. The ACE firmware and the U1 firmware version do not change.
 
 **Before you start: all four print heads must be empty.** Use normal Unload on the U1 screen for each channel.

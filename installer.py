@@ -62,6 +62,24 @@ CONSTANTS = {'fast_load_length': ('FAST_LOAD_LENGTH', 1150),
              'sensor_load_max_length': ('SENSOR_LOAD_MAX_LENGTH', 2500)}
 CONFIG_KEYS = tuple(k for k in DEFAULTS if k not in CONSTANTS and
                     k not in ('calibrated_acknowledged', 'apply_existing_settings', 'auto_detect_serial'))
+# Components are installed and removed independently. 'ace' is the ACE Pro
+# integration; 'topcover' is chamber-temperature control of the U1 top cover
+# exhaust fan and needs no ACE.
+COMPONENTS = ('ace', 'topcover')
+TOPCOVER_ID = 'topcover_fan_auto.cfg'
+TOPCOVER_CONFIG = CONFIG_ROOT + '/extended/klipper/' + TOPCOVER_ID
+TOPCOVER_DEFAULTS = {'cool_temp_on': 40.0, 'cool_temp_off': 38.0, 'cool_temp_full': 46.0,
+                     'hot_temp_on': 45.0, 'hot_temp_off': 43.0, 'hot_temp_full': 51.0,
+                     'min_speed': 0.3}
+# Setting name -> variable of [gcode_macro _TOPCOVER_FAN_AUTO] in the payload.
+TOPCOVER_VARIABLES = {'cool_temp_on': 'temp_on', 'cool_temp_off': 'temp_off',
+                      'cool_temp_full': 'temp_full', 'hot_temp_on': 'hot_temp_on',
+                      'hot_temp_off': 'hot_temp_off', 'hot_temp_full': 'hot_temp_full',
+                      'min_speed': 'speed_min'}
+TOPCOVER_SECTIONS = ('gcode_macro _topcover_fan_auto', 'gcode_macro set_purifier_mode',
+                     'gcode_macro m106', 'delayed_gcode topcover_fan_auto')
+TOPCOVER_CONFLICT = (r'(?mi)^\s*\[\s*(?:gcode_macro\s+(?:M106|SET_PURIFIER_MODE|_TOPCOVER_FAN_AUTO)'
+                     r'|delayed_gcode\s+topcover_fan_auto)\s*\]')
 
 
 def require(ok, message):
@@ -98,6 +116,56 @@ def validate_settings(raw):
     require(s['fast_load_length'] < s['sensor_load_max_length'], 'Fast load must be below seek limit')
     require(s['fast_load_length'] <= s['retract_length'], 'Fast load must not exceed calibrated retract')
     return s
+
+
+def select_components(value):
+    """Accept a list or a comma-separated string; return the canonical order."""
+    if isinstance(value, str):
+        value = [x.strip() for x in value.split(',') if x.strip()]
+    require(isinstance(value, (list, tuple)) and value and
+            all(isinstance(x, str) for x in value), 'components must name at least one component')
+    require(not set(value) - set(COMPONENTS),
+            'Unknown component; choose from: ' + ', '.join(COMPONENTS))
+    require(len(set(value)) == len(value), 'Duplicate component')
+    return [c for c in COMPONENTS if c in value]
+
+
+def split_settings(raw, components=None):
+    """Separate the component choice and top cover settings from ACE settings."""
+    require(isinstance(raw, dict), 'Settings must be a JSON object')
+    raw = dict(raw)
+    listed, topcover = raw.pop('components', None), raw.pop('topcover', None)
+    if components is None:
+        components = ['ace'] if listed is None else listed
+    return select_components(components), raw, topcover
+
+
+def components_of(receipt):
+    # Receipts written before components existed describe an ACE installation.
+    return list(receipt.get('components', ['ace'])) if receipt else []
+
+
+def validate_topcover(raw):
+    require(isinstance(raw, dict) and not set(raw) - set(TOPCOVER_DEFAULTS), 'Unknown topcover settings keys')
+    s = dict(TOPCOVER_DEFAULTS, **raw)
+    for key, value in s.items():
+        require(type(value) in (int, float), 'topcover.%s must be a number' % key)
+        s[key] = float(value)
+        lo, hi = (0.1, 1.0) if key == 'min_speed' else (20.0, 70.0)
+        require(lo <= s[key] <= hi, 'topcover.%s must be in %g..%g' % (key, lo, hi))
+    for mode in ('cool', 'hot'):
+        require(s[mode + '_temp_off'] < s[mode + '_temp_on'] < s[mode + '_temp_full'],
+                'topcover %s temperatures must satisfy off < on < full' % mode)
+    return s
+
+
+def configured_topcover(data, settings):
+    text = data.decode('utf-8')
+    for key, variable in TOPCOVER_VARIABLES.items():
+        pattern = r'(?m)^(variable_' + variable + r': )[0-9.]+(\r?)$'
+        text, count = re.subn(pattern, lambda m: m[1] + str(settings[key]) + m[2], text)
+        require(count == 1, 'Top cover payload no longer matches reviewed source: ' + variable)
+    return text.encode('utf-8')
 
 
 def configured_payload(data, settings):
@@ -487,7 +555,91 @@ class Installer:
         visit(entry)
         return result
 
-    def prepare(self, raw_settings):
+    def prepare(self, raw_settings, components=None):
+        components, ace_settings, topcover_settings = split_settings(raw_settings, components)
+        plan = self.prepare_ace(ace_settings) if 'ace' in components else self.prepare_base()
+        plan['components'] = components
+        if 'topcover' in components:
+            self.plan_topcover(plan, topcover_settings)
+        return plan
+
+    def protected_configs(self, changes):
+        protected = {}
+        for path in self.host.path(CONFIG_ROOT).rglob('*.cfg'):
+            if path.is_symlink():
+                continue
+            name = '/' + path.relative_to(self.host.root).as_posix()
+            if name not in changes:
+                protected[name] = digest(path.read_bytes())
+        return protected
+
+    def prepare_base(self):
+        """Checks shared by every component when the ACE is not part of the run."""
+        self.firmware()
+        before = self.host.state(); self.host.idle(before); self.host.persistence()
+        files = self.config_files(before['_config_file'])
+        require(any(re.search(r'(?m)^\s*\[include\s+extended/klipper/\*\.cfg\]', text)
+                    for name, text in files if name == before['_config_file']),
+                'Required stock extended/klipper/*.cfg include is missing; restore supported firmware config')
+        return {'changes': {}, 'expected': {}, 'protected': self.protected_configs({}),
+                'settings': None, 'before': before}
+
+    def topcover_item(self):
+        spec = self.manifest.get('components', {}).get('topcover')
+        require(isinstance(spec, dict), 'This package has no top cover component')
+        entries = spec.get('files', [])
+        require(len(entries) == 1 and entries[0]['id'] == TOPCOVER_ID and
+                entries[0]['destination'] == TOPCOVER_CONFIG and
+                entries[0]['payload'] == 'payload/' + TOPCOVER_ID, 'Unexpected top cover payload scope')
+        return spec, entries[0]
+
+    def topcover_known(self, item):
+        receipt = self.receipt()
+        allowed = list(item['accepted_source_sha256']) + [item['sha256']]
+        if receipt and TOPCOVER_CONFIG in receipt.get('installed_hashes', {}):
+            allowed.append(receipt['installed_hashes'][TOPCOVER_CONFIG])
+        return allowed
+
+    def plan_topcover(self, plan, raw_settings):
+        spec, item = self.topcover_item()
+        # The macros rely on the exact behaviour of these firmware modules.
+        checks = spec.get('firmware_checks', [])
+        require(bool(checks), 'Manifest lacks firmware evidence for the top cover component')
+        for check in checks:
+            data = self.host.read(check['path'])
+            require(data is not None and digest(data) == check['sha256'],
+                    'Unsupported firmware for the top cover component: ' + check['path'])
+        loaded = plan['before']['configfile']['settings']
+        purifier, fan = loaded.get('purifier', {}), loaded.get('fan', {})
+        require(purifier.get('exhaust_fan_name') == 'exhaust_fan' and
+                purifier.get('inner_fan_name') == 'circulation_fan' and
+                purifier.get('external_temp_sensor') == 'cavity' and
+                fan.get('exhaust_fan') == 'exhaust_fan' and fan.get('exhaust_fan_id') == 3 and
+                all(name in loaded for name in ('fan_generic exhaust_fan', 'fan_generic circulation_fan',
+                                                'temperature_sensor cavity')),
+                'This U1 configuration has no supported top cover fan control')
+        source = (self.bundle / item['payload']).resolve()
+        require(source.parent == self.bundle / 'payload' and source.name == TOPCOVER_ID, 'Unexpected payload path')
+        new = source.read_bytes()
+        require(digest(new) == item['sha256'], 'Payload hash mismatch: ' + TOPCOVER_ID)
+        old = self.host.read(TOPCOVER_CONFIG)
+        require((digest(old) if old is not None else None) in self.topcover_known(item),
+                'Unknown modified top cover configuration; back up and review manually')
+        for name, text in self.config_files(plan['before']['_config_file']):
+            require(name == TOPCOVER_CONFIG or not re.search(TOPCOVER_CONFLICT, text),
+                    'Another config already overrides M106 or SET_PURIFIER_MODE: ' + name)
+        receipt = self.receipt()
+        if raw_settings is None and receipt and receipt.get('topcover'):
+            # Keep the thresholds of the existing installation unless new ones are given.
+            raw_settings = receipt['topcover']['settings']
+        settings = validate_topcover({} if raw_settings is None else raw_settings)
+        data = configured_topcover(new, settings)
+        plan['changes'][TOPCOVER_CONFIG] = data
+        plan['expected'][TOPCOVER_CONFIG] = digest(data)
+        plan['protected'].pop(TOPCOVER_CONFIG, None)
+        plan['topcover'] = {'version': spec['version'], 'settings': settings}
+
+    def prepare_ace(self, raw_settings):
         self.firmware()
         s = validate_settings(raw_settings)
         requested_serial = s['serial']
@@ -536,7 +688,7 @@ class Installer:
             s = validate_settings(s)
         # Existing custom fast constants from this install are retained unless
         # the user explicitly chooses replacement settings.
-        if receipt and not s['apply_existing_settings']:
+        if receipt and 'ace' in components_of(receipt) and not s['apply_existing_settings']:
             for key in CONSTANTS:
                 s[key] = receipt['settings'][key]
             s = validate_settings(s)
@@ -600,7 +752,7 @@ class Installer:
             data = self.host.read(name)
             require(data is not None and digest(data) == expected, 'Protected user file changed: ' + name)
 
-    def ready(self, before, version=None, settings=None, timeout=110):
+    def ready(self, before, version=None, settings=None, timeout=110, topcover=None):
         deadline, stable, error = time.monotonic() + timeout, 0, ''
         fresh_install = version is not None and 'ace' not in before
         last_material = None
@@ -626,6 +778,14 @@ class Installer:
                     require(all(loaded.get(k) == settings[k] for k in CONFIG_KEYS), 'Loaded ACE settings mismatch')
                     require(s['configfile']['settings'].get('fm175xx_reader', {}).get('enabled') is False,
                             'Klipper internal RFID reader is not disabled')
+                if topcover is not None:
+                    loaded = s['configfile']['settings']
+                    require(all(name in loaded for name in TOPCOVER_SECTIONS),
+                            'Top cover fan control is not loaded')
+                    macro = loaded['gcode_macro _topcover_fan_auto']
+                    require(all(float(macro.get('variable_' + variable, 'nan')) == topcover[key]
+                                for key, variable in TOPCOVER_VARIABLES.items()),
+                            'Loaded top cover settings mismatch')
                 stable += 1
                 if stable >= 3:
                     return s
@@ -676,17 +836,22 @@ class Installer:
                 and state.get('stopped') is False, message)
         require(state.get('flash_attempted') is (state['state'] == 'SUCCEEDED'), message)
 
-    def install(self, settings):
+    def install(self, settings, components=None):
         self.ace_maintenance_clear()
-        plan = self.prepare(settings)
-        require(plan['settings']['calibrated_acknowledged'], 'Set calibrated_acknowledged=true only after reviewing your physical lengths and speeds')
+        plan = self.prepare(settings, components)
+        components = plan['components']
+        ace, topcover = 'ace' in components, plan.get('topcover')
+        if ace:
+            require(plan['settings']['calibrated_acknowledged'], 'Set calibrated_acknowledged=true only after reviewing your physical lengths and speeds')
         ident = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
         backup = STATE_ROOT + '/backups/' + ident
         self.host.path(backup).mkdir(parents=True, mode=0o700, exist_ok=False)
         metadata = {'schema': 1, 'id': ident, 'target_firmware': TARGET, 'files': [],
                     'protected': plan['protected'], 'before': plan['before'],
                     'previous_receipt': self.receipt(), 'installed_hashes': plan['expected'],
-                    'rfid_before': plan['rfid_before']}
+                    'components': components}
+        if ace:
+            metadata['rfid_before'] = plan['rfid_before']
         for i, (name, data) in enumerate(plan['changes'].items()):
             old = self.host.read(name); p = self.host.path(name)
             entry = {'path': name, 'existed': old is not None, 'backup': str(i),
@@ -709,24 +874,39 @@ class Installer:
                 old = self.host.read(entry['path'])
                 require((digest(old) if old is not None else None) == entry['before_sha256'], 'File changed during preflight')
             self.protected_ok(plan['protected'])
-            require(self.host.rfid_running() == plan['rfid_before']['running'], 'OpenRFID service changed during preflight')
+            if ace:
+                require(self.host.rfid_running() == plan['rfid_before']['running'], 'OpenRFID service changed during preflight')
             stopped = True; self.host.service('stop')
-            self.host.rfid_service('stop')
+            if ace:
+                self.host.rfid_service('stop')
             for name, data in plan['changes'].items():
                 self.host.write(name, data)
-            self.host.apply_rfid_support()
+            if ace:
+                self.host.apply_rfid_support()
             self.host.service('start')
-            after = self.ready(plan['before'], self.manifest['version'], plan['settings'])
+            after = self.ready(plan['before'], self.manifest['version'] if ace else None,
+                               plan['settings'] if ace else None,
+                               topcover=topcover['settings'] if topcover else None)
             self.protected_ok(plan['protected'])
             require(all(digest(self.host.read(n)) == h for n, h in plan['expected'].items()), 'Installed file verification failed')
-            receipt = {'schema': 1, 'backup': ident, 'version': self.manifest['version'],
-                       'settings': plan['settings'], 'installed_hashes': plan['expected'],
-                       'filament_detection': 'external', 'serial_selection': plan['serial_selection']}
+            # Components installed by earlier runs stay recorded and untouched.
+            receipt = dict(metadata['previous_receipt'] or {})
+            installed = set(components_of(metadata['previous_receipt'])) | set(components)
+            receipt.update(schema=1, backup=ident,
+                           components=[c for c in COMPONENTS if c in installed],
+                           installed_hashes=dict(receipt.get('installed_hashes', {}), **plan['expected']))
+            result = {'installed': True, 'backup': ident, 'ready_samples': 3, 'components': components}
+            if ace:
+                receipt.update(version=self.manifest['version'], settings=plan['settings'],
+                               filament_detection='external', serial_selection=plan['serial_selection'])
+                result.update(settings=plan['settings'], fresh_install='ace' not in plan['before'],
+                              empty_slot_metadata_initialized=material(after) != material(plan['before']),
+                              filament_detection='external', serial_selection=plan['serial_selection'])
+            if topcover:
+                receipt['topcover'] = topcover
+                result['topcover'] = topcover
             self.host.write(RECEIPT, json_bytes(receipt), {'mode': 0o600, 'uid': 0, 'gid': 0})
-            return {'installed': True, 'backup': ident, 'ready_samples': 3, 'settings': plan['settings'],
-                    'fresh_install': 'ace' not in plan['before'],
-                    'empty_slot_metadata_initialized': material(after) != material(plan['before']),
-                    'filament_detection': 'external', 'serial_selection': plan['serial_selection']}
+            return result
         except BaseException as original:
             if stopped:
                 try:
@@ -746,7 +926,7 @@ class Installer:
 
     def restore(self, metadata, backup, verify=True):
         allowed = set(DESTINATIONS.values()) | {ACE_CONFIG, CONFIG_ROOT + '/ace_vars.cfg', DEBUG,
-                                              EXTENDED_CONFIG, RFID_LINK}
+                                              EXTENDED_CONFIG, RFID_LINK, TOPCOVER_CONFIG}
         require(len({e['path'] for e in metadata['files']}) == len(metadata['files']), 'Duplicate backup destinations')
         if 'rfid_before' in metadata:
             self.host.rfid_files()
@@ -799,10 +979,33 @@ class Installer:
         else:
             self.host.write(RECEIPT, json_bytes(previous), {'mode': 0o600, 'uid': 0, 'gid': 0})
 
-    def removal(self):
+    def removal(self, components=None):
         """Plan the return to the files shipped in the installed U1 firmware."""
         self.firmware()
         before = self.host.state(); self.host.idle(before); self.host.persistence()
+        receipt = self.receipt()
+        if components is None:
+            # Default: everything this project manages on the printer.
+            components = components_of(receipt) or (
+                ['ace'] + (['topcover'] if self.host.read(TOPCOVER_CONFIG) is not None else []))
+        components = select_components(components)
+        changes, rfid_before = {}, None
+        if 'ace' in components:
+            rfid_before = self.removal_ace(before, changes)
+        if 'topcover' in components:
+            spec, item = self.topcover_item()
+            current = self.host.read(TOPCOVER_CONFIG)
+            if current is not None:
+                require(digest(current) in self.topcover_known(item),
+                        'Unknown modified top cover configuration; back up and review manually')
+                changes[TOPCOVER_CONFIG] = None
+        expected = {name: (digest(data) if data is not None else None) for name, data in changes.items()}
+        mode = filament_detection(self.host.read(EXTENDED_CONFIG))
+        return {'changes': changes, 'expected': expected, 'protected': self.protected_configs(changes),
+                'before': before, 'rfid_before': rfid_before, 'components': components,
+                'filament_detection': 'snapmaker' if EXTENDED_CONFIG in changes else mode}
+
+    def removal_ace(self, before, changes):
         require(('ace' in before) == ('ace' in before['configfile']['settings']),
                 'ACE object and loaded configuration disagree; resolve printer state before removal')
         require(not any(sensors(before)),
@@ -814,7 +1017,6 @@ class Installer:
         require(len(entries) == 4 and {x['id'] for x in entries} == set(DESTINATIONS), 'Payload scope is not exactly four modules')
         receipt = self.receipt()
         known = receipt.get('installed_hashes', {}) if receipt else {}
-        changes = {}
         for item in entries:
             dest = DESTINATIONS[item['id']]
             require(item['destination'] == dest, 'Wrong module destination')
@@ -849,25 +1051,19 @@ class Installer:
                 require(self.host.read(RFID_LINK) == self.host.read(RFID_TWEAK),
                         'Custom disable-rfid-reader.cfg requires manual review')
                 changes[RFID_LINK] = None
-        protected = {}
-        for path in self.host.path(CONFIG_ROOT).rglob('*.cfg'):
-            if path.is_symlink():
-                continue
-            name = '/' + path.relative_to(self.host.root).as_posix()
-            if name not in changes:
-                protected[name] = digest(path.read_bytes())
-        expected = {name: (digest(data) if data is not None else None) for name, data in changes.items()}
-        return {'changes': changes, 'expected': expected, 'protected': protected,
-                'before': before, 'rfid_before': rfid_before,
-                'filament_detection': 'snapmaker' if EXTENDED_CONFIG in changes else rfid_before['mode']}
+        return rfid_before
 
     def removed_ready(self, plan, timeout=110):
         deadline, stable, error = time.monotonic() + timeout, 0, ''
         while time.monotonic() < deadline:
             try:
                 s = self.host.state(); self.host.idle(s)
-                require('ace' not in s and 'ace' not in s['configfile']['settings'],
-                        'ACE integration is still loaded')
+                if 'ace' in plan['components']:
+                    require('ace' not in s and 'ace' not in s['configfile']['settings'],
+                            'ACE integration is still loaded')
+                if 'topcover' in plan['components']:
+                    require(not any(name in s['configfile']['settings'] for name in TOPCOVER_SECTIONS),
+                            'Top cover fan control is still loaded')
                 require(sensors(s) == sensors(plan['before']), 'Head sensor changed')
                 if EXTENDED_CONFIG in plan['changes']:
                     self.host.internal_ready()
@@ -881,9 +1077,10 @@ class Installer:
             time.sleep(1)
         raise RuntimeError('Ready verification failed: ' + error)
 
-    def remove(self):
+    def remove(self, components=None):
         self.ace_maintenance_clear()
-        plan = self.removal()
+        plan = self.removal(components)
+        components = plan['components']
         require(plan['changes'], 'Nothing to remove; the firmware files are already active')
         ident = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
         backup = STATE_ROOT + '/backups/' + ident
@@ -891,7 +1088,9 @@ class Installer:
         metadata = {'schema': 1, 'id': ident, 'target_firmware': TARGET, 'files': [],
                     'protected': plan['protected'], 'before': plan['before'],
                     'previous_receipt': self.receipt(), 'installed_hashes': plan['expected'],
-                    'rfid_before': plan['rfid_before'], 'operation': 'remove'}
+                    'components': components, 'operation': 'remove'}
+        if plan['rfid_before'] is not None:
+            metadata['rfid_before'] = plan['rfid_before']
         for i, name in enumerate(plan['changes']):
             old = self.host.read(name); p = self.host.path(name)
             entry = {'path': name, 'existed': old is not None, 'backup': str(i),
@@ -914,7 +1113,8 @@ class Installer:
                 old = self.host.read(entry['path'])
                 require((digest(old) if old is not None else None) == entry['before_sha256'], 'File changed during preflight')
             self.protected_ok(plan['protected'])
-            require(self.host.rfid_running() == plan['rfid_before']['running'], 'OpenRFID service changed during preflight')
+            if plan['rfid_before'] is not None:
+                require(self.host.rfid_running() == plan['rfid_before']['running'], 'OpenRFID service changed during preflight')
             stopped = True; self.host.service('stop')
             if EXTENDED_CONFIG in plan['changes']:
                 self.host.rfid_service('stop')
@@ -931,8 +1131,21 @@ class Installer:
             for name, expected in plan['expected'].items():
                 data = self.host.read(name)
                 require((digest(data) if data is not None else None) == expected, 'Removal verification failed: ' + name)
-            self.host.delete(RECEIPT)
-            return {'removed': True, 'backup': ident, 'ready_samples': 3,
+            previous = metadata['previous_receipt']
+            remaining = [c for c in components_of(previous) if c not in components]
+            if remaining:
+                # Another component stays installed; keep its record current.
+                receipt = dict(previous, backup=ident, components=remaining,
+                               installed_hashes={n: h for n, h in previous.get('installed_hashes', {}).items()
+                                                 if n not in plan['changes']})
+                dropped = (('version', 'settings', 'filament_detection', 'serial_selection')
+                           if 'ace' in components else ()) + (('topcover',) if 'topcover' in components else ())
+                for key in dropped:
+                    receipt.pop(key, None)
+                self.host.write(RECEIPT, json_bytes(receipt), {'mode': 0o600, 'uid': 0, 'gid': 0})
+            else:
+                self.host.delete(RECEIPT)
+            return {'removed': True, 'backup': ident, 'ready_samples': 3, 'components': components,
                     'restored_or_deleted': list(plan['changes']),
                     'filament_detection': plan['filament_detection'],
                     'ace_firmware_changed': False, 'u1_firmware_changed': False}
@@ -972,7 +1185,7 @@ class Installer:
                 self.host.idle(live)
         else:
             require(ident == receipt['backup'], 'Only the latest managed installation can be rolled back')
-            self.host.idle(self.host.state(), require_ace=True)
+            self.host.idle(self.host.state(), require_ace='ace' in components_of(receipt))
         backup = STATE_ROOT + '/backups/' + ident
         metadata = json.loads(self.host.read(backup + '/backup.json'))
         require(metadata['id'] == ident and metadata['target_firmware'] == TARGET, 'Backup identity mismatch')
@@ -991,12 +1204,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('check', 'status', 'install', 'rollback',
                                             'remove-check', 'remove'))
-    parser.add_argument('--settings', type=Path, help='Local JSON settings; required for check/install')
+    parser.add_argument('--settings', type=Path, help='Local JSON settings; required for check/install of the ace component')
+    parser.add_argument('--components', help='Comma-separated components for check/install/remove-check/remove: '
+                        + ', '.join(COMPONENTS) + '. Install default: the settings file, else ace. '
+                        'Remove default: every installed component')
     parser.add_argument('--backup', help='Latest backup ID; optional for rollback')
     parser.add_argument('--offline-recovery', action='store_true', help='Recover when the API cannot become ready')
     parser.add_argument('--confirm-idle-and-cold', action='store_true', help='Confirm a local physical idle/cold check for offline recovery')
     args = parser.parse_args()
     installer = Installer(Path(__file__).resolve().parent)
+    chosen = select_components(args.components) if args.components is not None else None
     if args.command in ('install', 'rollback', 'remove'):
         require(hasattr(os, 'geteuid') and os.geteuid() == 0, 'Run on the U1 as root')
         import fcntl
@@ -1011,6 +1228,9 @@ def main():
         result = {'firmware': TARGET, 'klipper_state': s['webhooks']['state'],
                   'ace_version': s.get('ace', {}).get('port_version'),
                   'managed': installer.receipt() is not None,
+                  'components': components_of(installer.receipt()),
+                  'topcover_loaded': all(name in s['configfile']['settings'] for name in TOPCOVER_SECTIONS),
+                  'topcover_settings': ((installer.receipt() or {}).get('topcover') or {}).get('settings'),
                   'existing_ace': 'ace' in s or 'ace' in s['configfile']['settings'],
                   'ace_settings': {k: v for k, v in s['configfile']['settings'].get('ace', {}).items()
                                    if k in CONFIG_KEYS},
@@ -1021,29 +1241,37 @@ def main():
     elif args.command == 'rollback':
         result = installer.rollback(args.backup, args.offline_recovery, args.confirm_idle_and_cold)
     elif args.command == 'remove':
-        result = installer.remove()
+        result = installer.remove(chosen)
     elif args.command == 'remove-check':
-        plan = installer.removal()
+        plan = installer.removal(chosen)
         result = {'removable': bool(plan['changes']), 'read_only': True,
+                  'components': plan['components'],
                   'restore_from_firmware': [n for n, d in plan['changes'].items() if d is not None],
                   'delete': [n for n, d in plan['changes'].items() if d is None],
                   'filament_detection': plan['filament_detection'],
-                  'previous_filament_detection': plan['rfid_before']['mode'],
+                  'previous_filament_detection': (plan['rfid_before'] or {}).get('mode', plan['filament_detection']),
                   'ace_firmware_changed': False, 'u1_firmware_changed': False}
     else:
-        require(args.settings is not None, '--settings is required')
-        settings = json.loads(args.settings.read_text(encoding='utf-8-sig'))
+        # The top cover component alone needs no settings file.
+        require(args.settings is not None or (chosen is not None and 'ace' not in chosen),
+                '--settings is required')
+        settings = json.loads(args.settings.read_text(encoding='utf-8-sig')) if args.settings else {}
         if args.command == 'install':
-            result = installer.install(settings)
+            result = installer.install(settings, chosen)
         else:
-            plan = installer.prepare(settings)
-            result = {'compatible': True, 'read_only': True, 'destinations': list(plan['changes']),
-                      'effective_settings': plan['settings'],
-                      'calibration_acknowledged': plan['settings']['calibrated_acknowledged'],
-                      'serial_selection': plan['serial_selection'],
-                      'fresh_install': 'ace' not in plan['before'],
-                      'filament_detection': plan['filament_detection'],
-                      'previous_filament_detection': plan['rfid_before']['mode']}
+            plan = installer.prepare(settings, chosen)
+            result = {'compatible': True, 'read_only': True, 'components': plan['components'],
+                      'destinations': list(plan['changes'])}
+            if 'ace' in plan['components']:
+                result.update({
+                    'effective_settings': plan['settings'],
+                    'calibration_acknowledged': plan['settings']['calibrated_acknowledged'],
+                    'serial_selection': plan['serial_selection'],
+                    'fresh_install': 'ace' not in plan['before'],
+                    'filament_detection': plan['filament_detection'],
+                    'previous_filament_detection': plan['rfid_before']['mode']})
+            if 'topcover' in plan['components']:
+                result['topcover'] = plan['topcover']
     print(json.dumps(result, indent=2))
 
 

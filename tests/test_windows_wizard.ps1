@@ -55,7 +55,7 @@ Test-Case 'native_process_exit_and_stdout' {
 }
 Test-Case 'bundle_exact_allowlist_and_hashes' {
     $files = @(Get-WizardBundleFiles $repo)
-    Assert-True ($files.Count -eq 16) 'Wrong upload scope'
+    Assert-True ($files.Count -eq 17) 'Wrong upload scope'
     Assert-True (-not ($files -match 'private|settings.local|key|firmware/')) 'Private or firmware upload'
 }
 Test-Case 'template_cannot_enable_takeup_or_overwrite_existing' {
@@ -207,7 +207,7 @@ function Invoke-WizardNative {
         if ($Arguments -contains '-r') {
             $source = $Arguments[$Arguments.Count - 2]
             $paths = @(Get-ChildItem -LiteralPath $source -Recurse -File)
-            Assert-True ($paths.Count -eq 17) 'Unexpected copied files'
+            Assert-True ($paths.Count -eq 18) 'Unexpected copied files'
             Assert-True (-not ($paths.Name -match 'openrfid|user.cfg|credentials|\.bin$')) 'Private file copied'
         } else {
             $script:uploadedSettings = Get-Content -LiteralPath $Arguments[$Arguments.Count - 2] -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -228,6 +228,14 @@ function Invoke-WizardNative {
         $settings = $script:uploadedSettings
         if ($script:scenario -in @('existing', 'existing-requires-ace')) { $settings.retract_length = 1500; $settings.forward_takeup_length = 250 }
         $data = @{ compatible = $true; read_only = $true; fresh_install = $fresh; effective_settings = $settings }
+        $topcover = @{ version = 'topcover-test'; settings = @{ cool_temp_on = 40.0; cool_temp_off = 38.0; cool_temp_full = 46.0
+                       hot_temp_on = 45.0; hot_temp_off = 43.0; hot_temp_full = 51.0; min_speed = 0.3 } }
+        if ($command -match '--components topcover( |$)') {
+            if ($script:scenario -eq 'topcover-old-installer') { $data = @{ compatible = $true; read_only = $true } }
+            else { $data = @{ compatible = $true; read_only = $true; components = @('topcover'); topcover = $topcover } }
+        } elseif ($command -match '--components ace,topcover( |$)') {
+            $data['components'] = @('ace', 'topcover'); $data['topcover'] = $topcover
+        }
     } elseif ($command -match 'installer.py install') {
         if ($script:scenario -eq 'install-lost') { return [pscustomobject]@{ ExitCode = 255; Output = '' } }
         $data = @{ installed = $true; backup = 'synthetic-backup'; ready_samples = 3 }
@@ -239,6 +247,15 @@ function Invoke-WizardNative {
                    restore_from_firmware = @('/home/lava/klipper/klippy/extras/filament_feed.py')
                    delete = @('/home/lava/klipper/klippy/extras/ace.py')
                    filament_detection = 'snapmaker'; previous_filament_detection = 'external' }
+        $fanFile = '/home/lava/printer_data/config/extended/klipper/topcover_fan_auto.cfg'
+        if ($command -match '--components topcover( |$)' -or $script:scenario -eq 'remove-topcover-only') {
+            $data = @{ removable = $true; read_only = $true; components = @('topcover'); restore_from_firmware = @()
+                       delete = @($fanFile); filament_detection = 'external'; previous_filament_detection = 'external' }
+        } elseif ($command -match '--components ace( |$)') {
+            $data['components'] = @('ace')
+        } elseif ($script:scenario -eq 'remove-both') {
+            $data['components'] = @('ace', 'topcover'); $data['delete'] += $fanFile
+        }
     } elseif ($command -match 'installer.py remove ') {
         Assert-True ($command -notmatch '--settings') 'Removal sent installation settings'
         $script:events.Add('remove')
@@ -251,7 +268,8 @@ function Invoke-WizardNative {
 $testTemp = Join-Path ([IO.Path]::GetTempPath()) ('U1WizardTests-' + [guid]::NewGuid().ToString('N'))
 [void](New-Item -ItemType Directory -Path $testTemp)
 function Invoke-FakeWizard {
-    param([string]$Scenario, [string[]]$Answers, [ValidateSet('zh', 'en')][string]$Language = 'zh', [string]$Task = '1', [string]$BundleRoot = $repo)
+    param([string]$Scenario, [string[]]$Answers, [ValidateSet('zh', 'en')][string]$Language = 'zh', [string]$Task = '1', [string]$BundleRoot = $repo,
+          [string]$Component = '1')
     $script:scenario = $Scenario
     $script:calls.Clear()
     $script:answers.Clear()
@@ -265,9 +283,15 @@ function Invoke-FakeWizard {
     if ($Language -eq 'en') { $script:answers.Enqueue('2') }
     else { $script:answers.Enqueue('1') }
     $script:answers.Enqueue($Task)
+    # Menus 1 and 2 ask next what to install: 1 ACE, 2 ACE + top cover, 3 top cover.
+    if ($Task -in @('1', '2')) { $script:answers.Enqueue($Component) }
     foreach ($answer in $Answers) { $script:answers.Enqueue($answer) }
     $script:uploadedSettings = $null
     return Start-U1Wizard -BundleRoot $BundleRoot -LocalLogRoot $testTemp
+}
+function Get-RemoteCommands {
+    param([string]$Pattern)
+    return @($script:calls | Where-Object { $_.Arguments[-1] -match $Pattern } | ForEach-Object { $_.Arguments[-1] })
 }
 function Count-InstallCalls {
     return @($script:calls | Where-Object { $_.Arguments[-1] -match 'installer.py install' }).Count
@@ -563,6 +587,97 @@ try {
         Assert-True ((Get-RemoteWizardCommand $dir 'install') -match '--settings config/settings.local.json') 'Install lost its settings'
         Assert-Throws { Get-RemoteWizardCommand '/tmp/x' 'remove' }
         Assert-Throws { Get-RemoteWizardCommand $dir 'uninstall' }
+    }
+    Test-Case 'default_choice_installs_the_ace_integration_only' {
+        $code = Invoke-FakeWizard 'existing' @('1', '1', '192.0.2.1', '1', '1')
+        Assert-True ($code -eq 0) 'ACE-only flow failed'
+        foreach ($command in (Get-RemoteCommands 'installer.py (check|install) ')) {
+            Assert-True ($command -match '--components ace 2>') ('Wrong component argument: ' + $command)
+        }
+        Assert-True (-not (($script:messages -join "`n").Contains((Get-WizardText 'topcover_title')))) 'Top cover summary shown without a request'
+    }
+    Test-Case 'component_menu_rejects_other_answers_then_accepts_a_listed_one' {
+        $code = Invoke-FakeWizard 'fresh' @('3', '2') 'en' '1' $repo 'x'
+        Assert-True ($code -eq 2 -and $script:calls.Count -eq 0 -and $script:answers.Count -eq 0) 'Invalid component answer was accepted'
+        Assert-True ($script:messages -contains (Get-WizardText 'component_invalid')) 'Invalid component answer not explained'
+        Assert-True ($script:messages -contains (Get-WizardText 'topcover_prerequisites')) 'Top cover choice did not ask its own preparation question'
+    }
+    Test-Case 'top_cover_only_install_skips_every_ace_step' {
+        foreach ($language in @('zh', 'en')) {
+            $code = Invoke-FakeWizard 'fresh' @('1', '1', '192.0.2.1', '1') $language '1' $repo '3'
+            Assert-True ($code -eq 0 -and (Count-InstallCalls) -eq 1) 'Top cover installation failed'
+            Assert-True ($script:answers.Count -eq 0) 'Top cover flow asked an unexpected question'
+            Assert-True ($script:events.Count -eq 0 -and $script:aceSetupCalls -eq 0) 'Top cover flow entered an ACE stage or read ACE status'
+            Assert-True ($null -eq $script:uploadedSettings) 'Top cover flow sent ACE settings again'
+            foreach ($command in (Get-RemoteCommands 'installer.py (check|install) ')) {
+                Assert-True ($command -match '--components topcover 2>') ('Wrong component argument: ' + $command)
+            }
+            foreach ($id in @('prerequisites_question', 'fresh_empty', 'calibration_question', 'length_a', 'next_test')) {
+                Assert-True (-not ($script:messages -contains (Get-WizardText $id))) ('ACE prompt in top cover flow: ' + $id)
+            }
+            $text = $script:messages -join "`n"
+            Assert-True ($text.Contains((Get-WizardText 'topcover_cool' @(40.0, 46.0, 38.0)))) 'Cooling thresholds not displayed'
+            Assert-True ($text.Contains((Get-WizardText 'topcover_hot' @(45.0, 51.0, 43.0)))) 'Heat-retention thresholds not displayed'
+            Assert-True ($text.Contains((Get-WizardText 'topcover_min' @(30)))) 'Minimum speed not displayed'
+            Assert-True ($script:messages -contains (Get-WizardText 'step_done')) 'Top cover success not reported'
+            if ($language -eq 'en') { Assert-EnglishOutput }
+        }
+    }
+    Test-Case 'top_cover_only_install_needs_confirmation_and_a_matching_installer' {
+        $code = Invoke-FakeWizard 'fresh' @('1', '1', '192.0.2.1', '2') 'en' '1' $repo '3'
+        Assert-True ($code -eq 2 -and (Count-InstallCalls) -eq 0) 'Declined top cover installation still ran'
+        $code = Invoke-FakeWizard 'topcover-old-installer' @('1', '1', '192.0.2.1') 'en' '1' $repo '3'
+        Assert-True ($code -eq 1 -and (Count-InstallCalls) -eq 0) 'Installer without the component was trusted'
+        $code = Invoke-FakeWizard 'check-failed' @('1', '1', '192.0.2.1') 'en' '1' $repo '3'
+        Assert-True ($code -eq 1 -and (Count-InstallCalls) -eq 0) 'Failed top cover check was bypassed'
+        $code = Invoke-FakeWizard 'install-lost' @('1', '1', '192.0.2.1', '1') 'en' '1' $repo '3'
+        Assert-True ($code -eq 1 -and (Count-InstallCalls) -eq 1) 'Uncertain top cover install repeated'
+        Assert-True ($script:messages -contains (Get-WizardText 'uncertain_install')) 'Uncertain top cover install not explained'
+    }
+    Test-Case 'both_components_install_together_through_the_ace_flow' {
+        $code = Invoke-FakeWizard 'fresh' @('1', '1', '192.0.2.1', '1', '1400', '1200', '1', '1') 'en' '1' $repo '2'
+        Assert-True ($code -eq 0 -and (Count-InstallCalls) -eq 1) 'Combined installation failed'
+        Assert-True ($script:aceSetupCalls -eq 1 -and $script:events[0] -eq 'ace-gate') 'Combined flow skipped the ACE stage'
+        Assert-True ($script:uploadedSettings.retract_length -eq 1400) 'Combined flow lost the measured lengths'
+        foreach ($command in (Get-RemoteCommands 'installer.py (check|install) ')) {
+            Assert-True ($command -match '--components ace,topcover 2>') ('Wrong component argument: ' + $command)
+        }
+        $text = $script:messages -join "`n"
+        Assert-True ($text.Contains((Get-WizardText 'settings_title')) -and $text.Contains((Get-WizardText 'topcover_title'))) 'Combined summary incomplete'
+        Assert-EnglishOutput
+    }
+    Test-Case 'removal_offers_a_scope_only_when_both_components_are_installed' {
+        foreach ($language in @('zh', 'en')) {
+            $code = Invoke-FakeWizard 'remove-both' @('1', '1', '1', '192.0.2.1', '2', '1') $language '5'
+            Assert-True ($code -eq 0 -and $script:answers.Count -eq 0) 'Scoped removal failed'
+            Assert-True (($script:events -join ',') -eq 'ace-gate,remove-check,remove-check,remove') 'Scoped removal was not checked again'
+            $commands = Get-RemoteCommands 'installer.py remove'
+            Assert-True ($commands[0] -notmatch '--components' -and $commands[1] -match 'remove-check --components topcover 2>' -and
+                         $commands[2] -match 'remove --components topcover 2>') 'Wrong removal scope sent'
+            Assert-True ($script:messages -contains (Get-WizardText 'remove_notice_topcover')) 'Top cover removal notice missing'
+            Assert-True (-not ($script:messages -contains (Get-WizardText 'remove_notice'))) 'ACE removal notice shown for a top cover removal'
+            Assert-True ($script:messages -contains (Get-WizardText 'remove_done_part')) 'Partial removal reported as complete removal'
+            if ($language -eq 'en') { Assert-EnglishOutput }
+        }
+        $code = Invoke-FakeWizard 'remove-both' @('1', '1', '1', '192.0.2.1', '1', '1') 'en' '5'
+        Assert-True ($code -eq 0 -and ($script:events -join ',') -eq 'ace-gate,remove-check,remove') 'Complete removal repeated its check'
+        Assert-True (@(Get-RemoteCommands 'installer.py remove ')[0] -match 'remove --components ace,topcover 2>') 'Complete removal scope not sent'
+        Assert-True ($script:messages -contains (Get-WizardText 'remove_done')) 'Complete removal not reported'
+        $code = Invoke-FakeWizard 'remove-both' @('1', '1', '1', '192.0.2.1', '3', '1') 'en' '5'
+        Assert-True ($code -eq 0 -and @(Get-RemoteCommands 'installer.py remove ')[0] -match 'remove --components ace 2>') 'ACE-only removal scope not sent'
+        Assert-True ($script:messages -contains (Get-WizardText 'remove_notice')) 'ACE removal notice missing'
+        $code = Invoke-FakeWizard 'remove-topcover-only' @('1', '1', '1', '192.0.2.1', '1') 'en' '5'
+        Assert-True ($code -eq 0 -and ($script:events -join ',') -eq 'ace-gate,remove-check,remove') 'Single-component removal asked for a scope'
+        Assert-True ($script:messages -contains (Get-WizardText 'remove_notice_topcover')) 'Top cover notice missing for a top cover installation'
+    }
+    Test-Case 'component_argument_is_limited_to_known_names' {
+        $dir = '/userdata/ultimate-u1-ace-stage-20260101-000000-0123abcd'
+        Assert-True ((Get-RemoteWizardCommand $dir 'install' 'ace,topcover') -match 'installer.py install --settings config/settings.local.json --components ace,topcover 2>') 'Wrong combined invocation'
+        Assert-True ((Get-RemoteWizardCommand $dir 'status' 'topcover') -notmatch '--components') 'Status received a component argument'
+        Assert-True ((Get-RemoteWizardCommand $dir 'remove') -notmatch '--components') 'Default removal lost its meaning'
+        foreach ($bad in @('topcover,ace', 'ace; id', 'fan', 'ace topcover')) {
+            Assert-Throws { Get-RemoteWizardCommand $dir 'install' $bad }
+        }
     }
 } finally {
     $resolved = [IO.Path]::GetFullPath($testTemp)
