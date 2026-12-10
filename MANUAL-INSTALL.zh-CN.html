@@ -107,6 +107,7 @@ if ($LASTEXITCODE -ne 0) { throw &#x27;STOP: SSH connection failed&#x27; }
 $TransferDir = Join-Path ([IO.Path]::GetTempPath()) (&#x27;UltimateU1Manual-&#x27; + [guid]::NewGuid().ToString(&#x27;N&#x27;))
 $PublicFiles = @(&#x27;installer.py&#x27;,&#x27;manifest.json&#x27;,&#x27;LICENSE&#x27;,&#x27;THIRD_PARTY.md&#x27;,&#x27;SOURCES.json&#x27;,
     &#x27;payload/ace.py&#x27;,&#x27;payload/filament_feed.py&#x27;,&#x27;payload/filament_detect.py&#x27;,&#x27;payload/extruder.py&#x27;,
+    &#x27;payload/topcover_fan_auto.cfg&#x27;,
     &#x27;tools/ace_usb/wizard_backend.py&#x27;,&#x27;tools/ace_usb/ace_iap.py&#x27;,&#x27;tools/ace_usb/protocol.py&#x27;,
     &#x27;tools/ace_usb/prepare_profile.py&#x27;,&#x27;tools/ace_usb/fetch_firmware.py&#x27;,
     &#x27;tools/ace_usb/images.json&#x27;,&#x27;tools/ace_usb/device-profile.json&#x27;,&#x27;config/settings.example.json&#x27;)

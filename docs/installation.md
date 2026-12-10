@@ -98,6 +98,7 @@ This block uploads a fixed file list to a unique U1 directory. It does not uploa
 $TransferDir = Join-Path ([IO.Path]::GetTempPath()) ('UltimateU1Manual-' + [guid]::NewGuid().ToString('N'))
 $PublicFiles = @('installer.py','manifest.json','LICENSE','THIRD_PARTY.md','SOURCES.json',
     'payload/ace.py','payload/filament_feed.py','payload/filament_detect.py','payload/extruder.py',
+    'payload/topcover_fan_auto.cfg',
     'tools/ace_usb/wizard_backend.py','tools/ace_usb/ace_iap.py','tools/ace_usb/protocol.py',
     'tools/ace_usb/prepare_profile.py','tools/ace_usb/fetch_firmware.py',
     'tools/ace_usb/images.json','tools/ace_usb/device-profile.json','config/settings.example.json')

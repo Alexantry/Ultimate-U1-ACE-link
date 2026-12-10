@@ -1,22 +1,20 @@
 # Changes
 
-## Unreleased
+## 0.1.8 — 2026-12-10
 
-Optional component: top cover fan control. Component selection at installation.
+Optional component: top cover fan control. Component selection at installation. Reconnection after a short ACE disconnection.
 
-**No physical print test.** Offline checks, and a simulated test on one U1. The package version text is unchanged.
+**No function new in this version has received a physical print test.** Offline checks, and for the top cover component a simulated test and one installation on one U1.
+The earlier package, v0.1.7, stays available: see `docs/install-options.md`.
 
 - New component `topcover` for a U1 with the official top cover. The exhaust fan speed follows the chamber temperature, the fan stops when the print ends, and heat retention has its own threshold. See [top cover fan control](docs/topcover-fan.md).
 - `installer.py` accepts `--components ace`, `topcover`, or `ace,topcover` for `check`, `install`, `remove-check`, and `remove`. Without the option, installation is the ACE integration as before, and removal covers every installed component.
 - The top cover component alone needs no ACE, no settings file, and no ACE firmware stage.
 - The wizard asks what to install in menus 1 and 2, and what to remove when both components are installed.
 - The installation record keeps the list of installed components. A record from an earlier version counts as the ACE integration.
-
----
+- [Top cover fan control](docs/topcover-fan.md) lists every parameter and the manual procedure to set them.
 
 Tolerate a short ACE disconnection during a print.
-
-**No physical test.** Offline checks only. The package version text is unchanged.
 
 Cause of the fault: the ACE stopped answering for about 3 seconds and then reset
 itself. The USB device disappeared and returned in less than a second. The reset

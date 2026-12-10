@@ -60,23 +60,134 @@ ssh.exe $PrinterTarget "cd '$RemoteDir' && python3 installer.py install --compon
 它会先备份，再重启 Klipper；Klipper 没有恢复就绪时自动还原。
 固件里的 `purifier.py`、`fan.py`、`fan_generic.py` 不是已审查的版本，或者别的配置文件已经定义了同名宏时，安装器会停止。
 
-## 修改阈值
+## 参数说明
 
-在设置文件里加一个 `topcover` 对象，再安装一次。没写的键保持默认值。
+所有参数都写在设置文件的 `topcover` 对象里，都可以不写。
+没写的参数会被设成默认值，以后重新安装时也一样，所以改过的值要一直留在文件里。
+
+| 参数 | 默认值 | 范围 | 含义 |
+| --- | --- | --- | --- |
+| `cool_temp_on` | 40 | 20 到 70 °C | 冷却模式：仓温到这个温度时起转，转速为 `min_speed`。 |
+| `cool_temp_full` | 46 | 20 到 70 °C | 冷却模式：仓温到这个温度时全速。 |
+| `cool_temp_off` | 38 | 20 到 70 °C | 冷却模式：已经在转的风扇，仓温低于这个温度才停。 |
+| `hot_temp_on` | 45 | 20 到 70 °C | 保温模式：仓温到这个温度时起转，转速为 `min_speed`。 |
+| `hot_temp_full` | 51 | 20 到 70 °C | 保温模式：仓温到这个温度时全速。 |
+| `hot_temp_off` | 43 | 20 到 70 °C | 保温模式：已经在转的风扇，仓温低于这个温度才停。 |
+| `min_speed` | 0.3 | 0.1 到 1 | 起转时的转速，0.3 就是 30%。 |
+
+安装器会检查这些规则：
+
+- 每种模式都要满足 `off` < `on` < `full`。
+- 只写数字，不加引号和单位。写了不认识的参数名，安装会停止。
+
+这些值怎么起作用：
+
+- 仓温在 `on` 和 `full` 之间时，转速从 `min_speed` 线性升到 100%。
+- `off` 和 `on` 之间的差值用来防止风扇频繁启停，建议至少留 2 °C。
+- 风扇低速起转不可靠时，把 `min_speed` 调高。
+- 用哪一组值由切片或屏幕上选的模式决定：冷却模式用 `cool_` 开头的值，保温模式用 `hot_` 开头的值。
+
+## 手动设置参数
+
+这个操作会改写打印机上的一个文件并重启 Klipper。请在打印机空闲、冷却时做，不要在打印中做。
+
+### 1. 在项目文件夹打开 PowerShell 并上传
+
+打开解压后包含 `installer.py` 的文件夹，在资源管理器地址栏输入 `powershell` 回车。
+下面所有命令都在这个窗口里执行。任何一条报错就停下。
+
+```powershell
+if (-not (Test-Path -LiteralPath .\installer.py)) { throw "请先进入包含 installer.py 的文件夹。" }
+$PrinterAddress = Read-Host "打印机 Wi-Fi 页面显示的 IP"
+$PrinterTarget = "root@$PrinterAddress"
+$RemoteDir = "/userdata/ultimate-u1-ace-tuning-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+$UploadDir = Join-Path ([IO.Path]::GetTempPath()) ("U1TopCover-" + [guid]::NewGuid().ToString('N'))
+foreach ($Name in @('installer.py', 'manifest.json', 'payload/ace.py', 'payload/filament_feed.py',
+        'payload/filament_detect.py', 'payload/extruder.py', 'payload/topcover_fan_auto.cfg')) {
+    $Destination = Join-Path $UploadDir $Name
+    New-Item -ItemType Directory -Force -Path (Split-Path $Destination -Parent) | Out-Null
+    Copy-Item -LiteralPath (Join-Path (Get-Location).Path $Name) -Destination $Destination -ErrorAction Stop
+}
+New-Item -ItemType Directory -Force -Path (Join-Path $UploadDir 'config') | Out-Null
+scp -O -r "$UploadDir" "${PrinterTarget}:$RemoteDir"
+if ($LASTEXITCODE -ne 0) { throw "上传失败，到此停止。" }
+```
+
+提示输入密码时输入 Root 密码。输入时屏幕不显示字符，这是正常的。
+
+### 2. 查看当前生效的值
+
+```powershell
+ssh $PrinterTarget "cd '$RemoteDir' && python3 installer.py status"
+```
+
+`topcover_settings` 就是当前生效的值。显示 `null` 表示这个组件不是由安装器装上的。
+
+### 3. 写设置文件
+
+用记事本在项目文件夹里新建 `config\topcover.local.json`。七个值都写上，不管改没改：
 
 ```json
 {
   "components": ["topcover"],
   "topcover": {
-    "cool_temp_on": 40, "cool_temp_off": 38, "cool_temp_full": 46,
-    "hot_temp_on": 45, "hot_temp_off": 43, "hot_temp_full": 51,
+    "cool_temp_on": 40,
+    "cool_temp_full": 46,
+    "cool_temp_off": 38,
+    "hot_temp_on": 45,
+    "hot_temp_full": 51,
+    "hot_temp_off": 43,
     "min_speed": 0.3
   }
 }
 ```
 
-规则：每种模式都要满足 `off` < `on` < `full`，温度范围 20 到 70 °C，`min_speed` 范围 0.1 到 1。
-`python3 installer.py status` 的 `topcover_settings` 显示当前生效的值。
+这个文件里没有 ACE 参数。写了 `"components": ["topcover"]`，安装器就不会动 ACE 适配。
+
+### 4. 检查、应用、验证
+
+```powershell
+scp -O .\config\topcover.local.json "${PrinterTarget}:$RemoteDir/config/topcover.local.json"
+if ($LASTEXITCODE -ne 0) { throw "设置文件上传失败，到此停止。" }
+ssh $PrinterTarget "cd '$RemoteDir' && python3 installer.py check --settings config/topcover.local.json"
+if ($LASTEXITCODE -ne 0) { throw "检查未通过，不要安装。" }
+```
+
+检查是只读的。在输出的 `topcover` / `settings` 里确认是你写的值，然后应用：
+
+```powershell
+ssh $PrinterTarget "cd '$RemoteDir' && python3 installer.py install --settings config/topcover.local.json"
+if ($LASTEXITCODE -ne 0) { throw "安装失败。记下回退结果和备份编号，到此停止。" }
+ssh $PrinterTarget "cd '$RemoteDir' && python3 installer.py status"
+```
+
+应当看到 `installed: true`，随后 `topcover_settings` 里是你的值。
+出现 `Automatic rollback VERIFIED` 表示修改失败，原来的文件已经恢复。
+
+### 不安装，临时试一个值
+
+想在某一次打印里试效果，可以在 Fluidd 或 Mainsail 的控制台输入下面的命令。Klipper 重启后这个值就失效。
+
+```text
+SET_GCODE_VARIABLE MACRO=_TOPCOVER_FAN_AUTO VARIABLE=temp_on VALUE=42
+```
+
+| 设置文件里的名字 | 控制台里的变量名 |
+| --- | --- |
+| `cool_temp_on`、`cool_temp_full`、`cool_temp_off` | `temp_on`、`temp_full`、`temp_off` |
+| `hot_temp_on`、`hot_temp_full`、`hot_temp_off` | `hot_temp_on`、`hot_temp_full`、`hot_temp_off` |
+| `min_speed` | `speed_min` |
+
+控制台不会检查上面的规则，自己保证 `off` < `on` < `full`。
+
+### 不要直接改打印机上的文件
+
+不要手动编辑 `topcover_fan_auto.cfg`。安装器靠文件哈希识别它，内容不认识时，下次更新或卸载会停止。
+
+### 手动开关风扇
+
+- 不在打印时，`M106 P3 S255` 开排风扇，`M106 P3 S0` 关，和原来一样。
+- 打印中，组件每 10 秒设一次转速，带转速的手动 `M106 P3` 会被忽略。
 
 ## 卸载
 

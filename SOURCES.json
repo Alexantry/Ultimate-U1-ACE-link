@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "release": "0.1.7",
+  "release": "0.1.8",
   "payload_first_packaged_release": "0.1.0",
-  "recorded_date": "2026-11-13",
+  "recorded_date": "2026-12-10",
   "distribution": "Source only; no firmware binaries, keys, device profiles with identities, backups, or raw printer logs",
   "upstreams": [
     {
